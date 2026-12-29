@@ -1,7 +1,7 @@
 """FastAPI server for Uranium Mineral Prospectivity Maps & Heatmaps."""
 
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -61,7 +61,7 @@ def health() -> Dict[str, str]:
 def get_heatmap_png(
     layer: str,
     min_score: float = Query(0.0, ge=0.0, le=1.0, description="Minimum prospectivity score threshold"),
-    colormap: str = Query("turbo", description="Matplotlib colormap name"),
+    colormap: str = Query("turbo", description="Matplotlib colormap name (e.g. turbo, inferno)"),
 ):
     tif_path = _get_tif_path(layer)
     png_bytes = render_score_to_rgba_png(tif_path, colormap_name=colormap, min_score=min_score)

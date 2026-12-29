@@ -31,13 +31,25 @@ def compute_prediction_area_stats(raster_arr: np.ndarray) -> Dict[str, float]:
 def generate_diagnostics_plot(features_ds: xr.Dataset, output_path: str | Path) -> None:
     """Generate correlation matrix and distribution diagnostics."""
     vars_list = list(features_ds.data_vars.keys())
+    if not vars_list:
+        return
+
     data_dict = {}
     for v in vars_list:
-        vals = features_ds[v].values.ravel()
-        data_dict[v] = vals
+        data_dict[v] = features_ds[v].values.ravel()
 
-    df = pd.DataFrame(data_dict).dropna().sample(n=min(50000, max(1, len(data_dict[vars_list[0]]))), random_state=42)
-    corr = df.corr()
+    df = pd.DataFrame(data_dict)
+    valid_mask = ~df.isna().all(axis=1)
+    df_valid = df[valid_mask]
+
+    if len(df_valid) == 0:
+        return
+
+    # Impute remaining missing values with column medians for correlations
+    df_clean = df_valid.fillna(df_valid.median(numeric_only=True)).fillna(0.0)
+    sample_size = min(50000, len(df_clean))
+    df_sample = df_clean.sample(n=sample_size, random_state=42) if sample_size > 0 else df_clean
+    corr = df_sample.corr().fillna(0.0)
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 6))
 
@@ -51,8 +63,8 @@ def generate_diagnostics_plot(features_ds: xr.Dataset, output_path: str | Path) 
     axes[0].set_title("Feature Inter-Correlation", pad=20)
 
     # Boxplot of normalized distributions
-    norm_sample = (df - df.min()) / (df.max() - df.min() + 1e-6)
-    axes[1].boxplot([norm_sample[c] for c in norm_sample.columns], labels=norm_sample.columns)
+    norm_sample = (df_sample - df_sample.min()) / (df_sample.max() - df_sample.min() + 1e-6)
+    axes[1].boxplot([norm_sample[c].values for c in norm_sample.columns], tick_labels=list(norm_sample.columns))
     axes[1].set_xticklabels(norm_sample.columns, rotation=90, fontsize=8)
     axes[1].set_title("Normalized Feature Distributions")
     axes[1].grid(True, linestyle="--", alpha=0.5)
@@ -80,7 +92,7 @@ def generate_summary_maps(cfg: Dict[str, Any]) -> None:
         d_c = s3.read(1)
 
     fig, axes = plt.subplots(1, 3, figsize=(18, 8))
-    cmap = "turbo"
+    cmap = cfg.get("rendering", {}).get("colormap", "turbo")
 
     im0 = axes[0].imshow(d_k, cmap=cmap, vmin=0, vmax=1)
     axes[0].set_title("Knowledge-Driven MPM Score")

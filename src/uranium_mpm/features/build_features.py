@@ -46,7 +46,6 @@ def compute_trap_proxy(dem: np.ndarray, slope: np.ndarray, sigma: float = 5.0) -
     filled = np.nan_to_num(dem, nan=float(np.nanmedian(dem) if np.any(valid_mask) else 0.0))
     regional_trend = gaussian_filter(filled, sigma=sigma)
     residual = regional_trend - filled  # Positive = local depression / basin
-    # Invert slope so low slopes get higher trapping potential
     max_slope = np.nanpercentile(slope, 98) if np.any(valid_mask) else 1.0
     slope_factor = np.clip(1.0 - (slope / max(max_slope, 1e-4)), 0.0, 1.0)
     trap = residual * slope_factor
@@ -59,8 +58,8 @@ def robust_percentile_scale(arr: np.ndarray, p_min: float = 2.0, p_max: float = 
     valid_mask = ~np.isnan(arr)
     if not np.any(valid_mask):
         return arr
-    low = np.nanpercentile(arr, p_min)
-    high = np.nanpercentile(arr, p_max)
+    low = float(np.nanpercentile(arr, p_min))
+    high = float(np.nanpercentile(arr, p_max))
     clipped = np.clip(arr, low, high)
     span = high - low
     if span <= 1e-8:
@@ -72,9 +71,11 @@ def robust_percentile_scale(arr: np.ndarray, p_min: float = 2.0, p_max: float = 
 
 
 def build_all_features(ds: xr.Dataset, cfg: Dict[str, Any]) -> xr.Dataset:
-    """Build all structural, geophysical, and spectral indicator features."""
+    """Build all structural, geophysical, and spectral indicator features normalized to [0, 1]."""
     cell_size = float(cfg["grid"]["resolution"])
     features: Dict[str, xr.DataArray] = {}
+
+    template = ds["dem"]
 
     # DEM features
     dem = ds["dem"].values
@@ -83,24 +84,21 @@ def build_all_features(ds: xr.Dataset, cfg: Dict[str, Any]) -> xr.Dataset:
     lineaments = compute_lineament_density(dem, cell_size=cell_size, sigma=2.5)
     trap = compute_trap_proxy(dem, slope, sigma=5.0)
 
-    template = ds["dem"]
-    features["dem_slope"] = xr.DataArray(slope, coords=template.coords, dims=template.dims)
-    features["dem_curvature"] = xr.DataArray(curvature, coords=template.coords, dims=template.dims)
-    features["dem_lineaments"] = xr.DataArray(lineaments, coords=template.coords, dims=template.dims)
-    features["dem_trap"] = xr.DataArray(trap, coords=template.coords, dims=template.dims)
+    features["dem_slope"] = xr.DataArray(robust_percentile_scale(slope), coords=template.coords, dims=template.dims)
+    features["dem_curvature"] = xr.DataArray(robust_percentile_scale(curvature), coords=template.coords, dims=template.dims)
+    features["dem_lineaments"] = xr.DataArray(robust_percentile_scale(lineaments), coords=template.coords, dims=template.dims)
+    features["dem_trap"] = xr.DataArray(robust_percentile_scale(trap), coords=template.coords, dims=template.dims)
 
     # Gravity features
     bg = ds["gravity_bouguer"].values if "gravity_bouguer" in ds else np.zeros_like(dem)
     fa = ds["gravity_freeair"].values if "gravity_freeair" in ds else np.zeros_like(dem)
 
-    features["grav_bouguer_hgm"] = xr.DataArray(
-        compute_gradient_magnitude(bg, cell_size=cell_size),
-        coords=template.coords,
-        dims=template.dims,
-    )
+    bg_hgm = compute_gradient_magnitude(bg, cell_size=cell_size)
+    features["grav_bouguer_hgm"] = xr.DataArray(robust_percentile_scale(bg_hgm), coords=template.coords, dims=template.dims)
+
     # Contrast: Bouguer minus Free-air
     contrast = bg - fa
-    features["grav_contrast"] = xr.DataArray(contrast.astype(np.float32), coords=template.coords, dims=template.dims)
+    features["grav_contrast"] = xr.DataArray(robust_percentile_scale(contrast.astype(np.float32)), coords=template.coords, dims=template.dims)
 
     # Magnetics features
     mag_key = "magnetics_1" if "magnetics_1" in ds else (
@@ -108,18 +106,15 @@ def build_all_features(ds: xr.Dataset, cfg: Dict[str, Any]) -> xr.Dataset:
     )
     if mag_key:
         mag = ds[mag_key].values
-        features["mag_anomaly"] = xr.DataArray(mag.astype(np.float32), coords=template.coords, dims=template.dims)
-        features["mag_hgm"] = xr.DataArray(
-            compute_gradient_magnitude(mag, cell_size=cell_size),
-            coords=template.coords,
-            dims=template.dims,
-        )
+        features["mag_anomaly"] = xr.DataArray(robust_percentile_scale(mag.astype(np.float32)), coords=template.coords, dims=template.dims)
+        mag_hgm = compute_gradient_magnitude(mag, cell_size=cell_size)
+        features["mag_hgm"] = xr.DataArray(robust_percentile_scale(mag_hgm), coords=template.coords, dims=template.dims)
     else:
         features["mag_anomaly"] = xr.zeros_like(template)
         features["mag_hgm"] = xr.zeros_like(template)
 
     # Alteration features
-    p_min, p_max = cfg["alteration"]["percentiles"]
+    p_min, p_max = cfg.get("alteration", {}).get("percentiles", [2.0, 98.0])
     alt_keys = [k for k in ds.keys() if k.startswith("alteration_")]
     if len(alt_keys) >= 2:
         features["alt_clay"] = xr.DataArray(

@@ -2,10 +2,9 @@
 
 import io
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional
 
 import matplotlib as mpl
-import matplotlib.cm as cm
 import numpy as np
 from PIL import Image
 import rasterio
@@ -16,7 +15,7 @@ def get_layer_bounds_wgs84(tif_path: str | Path) -> List[List[float]]:
     with rasterio.open(tif_path) as src:
         bounds = src.bounds
         # WGS84: [[min_lat, min_lon], [max_lat, max_lon]]
-        return [[bounds.bottom, bounds.left], [bounds.top, bounds.right]]
+        return [[float(bounds.bottom), float(bounds.left)], [float(bounds.top), float(bounds.right)]]
 
 
 def render_score_to_rgba_png(
@@ -38,15 +37,17 @@ def render_score_to_rgba_png(
 
     # Normalize values to [0, 1] for colormap
     norm_data = np.clip(data, 0.0, 1.0)
-    cmap = mpl.colormaps.get_cmap(colormap_name)
-    rgba = cmap(norm_data)  # shape (H, W, 4), values 0..1
+    norm_data = np.nan_to_num(norm_data, nan=0.0)
 
-    # Alpha channel
+    # Support colormaps like inferno or turbo
+    cmap = mpl.colormaps.get_cmap(colormap_name)
+    rgba = cmap(norm_data)  # shape (H, W, 4), values in [0, 1]
+
+    # Set transparency for nodata and below min_score
     alpha = rgba[..., 3]
     alpha[nan_mask | below_thresh] = 0.0
     rgba[..., 3] = alpha
 
-    # Convert to 8-bit uint8 image
     img_uint8 = (rgba * 255).astype(np.uint8)
     img = Image.fromarray(img_uint8, mode="RGBA")
 
