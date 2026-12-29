@@ -124,7 +124,7 @@ def create_or_load_master_grid(
 
     with rasterio.open(path) as src:
         bounds = wgs84_bounds or (43.0, -25.7, 50.5, -11.8)
-        src_crs = src.crs if src.crs is not None else CRS.from_epsg(4326)
+        src_crs = src.crs if (src.crs is not None and bool(src.crs)) else CRS.from_epsg(4326)
 
         transform, width, height = calculate_default_transform(
             src_crs,
@@ -237,6 +237,7 @@ def match_raster_to_grid(
     master_da: xr.DataArray,
     var_names_prefix: str = "band",
     land_mask: Optional[np.ndarray] = None,
+    default_src_crs: str = "EPSG:4326",
 ) -> Dict[str, xr.DataArray]:
     """Reproject a GeoTIFF to match the master grid, masking nodata and non-land pixels."""
     path = Path(raster_path)
@@ -251,11 +252,13 @@ def match_raster_to_grid(
 
     result = {}
     with rasterio.open(path) as src:
-        dst_crs = str(master_da.rio.crs)
+        dst_crs = master_da.rio.crs
+        if dst_crs is None:
+            dst_crs = CRS.from_string("EPSG:32738")
         dst_transform = master_da.rio.transform()
 
-        # Handle missing CRS in source GeoTIFF (e.g. EMAG2 default is EPSG:4326)
-        src_crs = src.crs if src.crs is not None else CRS.from_epsg(4326)
+        # Handle missing or invalid CRS in source GeoTIFF (e.g. EMAG2 default is EPSG:4326)
+        src_crs = src.crs if (src.crs is not None and bool(src.crs)) else CRS.from_string(default_src_crs)
 
         for b_idx in range(1, src.count + 1):
             src_b = src.read(b_idx).astype(np.float32)
@@ -303,6 +306,7 @@ def ingest_all(cfg: Dict[str, Any]) -> xr.Dataset:
     """Ingest, harmonize, mask, and save all primary datasets onto the unified metric grid."""
     paths = cfg["paths"]
     crs_metric = cfg["crs"]["metric"]
+    crs_geographic = cfg.get("crs", {}).get("geographic", "EPSG:4326")
     res = cfg["grid"]["resolution"]
     wgs84_bounds = tuple(cfg["grid"]["wgs84_bounds"])
     min_elev = cfg.get("masking", {}).get("min_dem_valid_elevation", -50.0)
@@ -341,12 +345,24 @@ def ingest_all(cfg: Dict[str, Any]) -> xr.Dataset:
         dataset_dict["gravity_freeair"] = xr.full_like(master_da, np.nan)
 
     # 3. Magnetics (EMAG2 V3)
-    mag_layers = match_raster_to_grid(paths["raw"]["magnetics"], master_da, var_names_prefix="magnetics", land_mask=base_land_mask)
+    mag_layers = match_raster_to_grid(
+        paths["raw"]["magnetics"],
+        master_da,
+        var_names_prefix="magnetics",
+        land_mask=base_land_mask,
+        default_src_crs=crs_geographic,
+    )
     for k, v in mag_layers.items():
         dataset_dict[k] = v
 
     # 4. Alteration Multi-band
-    alt_layers = match_raster_to_grid(paths["raw"]["alteration"], master_da, var_names_prefix="alteration", land_mask=base_land_mask)
+    alt_layers = match_raster_to_grid(
+        paths["raw"]["alteration"],
+        master_da,
+        var_names_prefix="alteration",
+        land_mask=base_land_mask,
+        default_src_crs=crs_geographic,
+    )
     for k, v in alt_layers.items():
         dataset_dict[k] = v
 
