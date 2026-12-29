@@ -1,0 +1,61 @@
+crs:
+  metric: "EPSG:32738"
+  geographic: "EPSG:4326"
+
+grid:
+  resolution: 1000.0  # meters
+  wgs84_bounds: [43.0, -25.7, 50.5, -11.8]  # [min_lon, min_lat, max_lon, max_lat]
+
+paths:
+  raw:
+    dem: "data/raw/dem/mdg_msk_alt/MDG_msk_alt.vrt"
+    gravity_bouguer: "data/raw/gravity/gravity_anomaly_bg_EIGEN-6C4_fd7e5f301a7f726303f52ece730fae7f14e944be529b0e36b2cb2621f683eaf1.gdf"
+    gravity_freeair: "data/raw/gravity/gravity_anomaly_cl_EIGEN-6C4_6f236dd1e4f3fb7120e844c66492bbc156e5b932a264ac0464f7c7dfecc6538c.gdf"
+    magnetics: "data/raw/magnetics/EMAG2_V3_UpCont_DataTiff.tif"
+    alteration: "data/raw/remote_sensing/madagascar_alteration_1km.tif"
+    mpk_ref: "data/external/geology_mpk/Madagascar_200k_Geology.mpk"
+  interim:
+    dir: "data/interim"
+    harmonized_stack: "data/interim/harmonized_inputs.nc"
+  processed:
+    dir: "data/processed"
+    feature_stack: "data/processed/feature_stack.nc"
+    knowledge_tif: "data/processed/uranium_mpm_score.tif"
+    anomaly_tif: "data/processed/uranium_anomaly_score.tif"
+    consensus_tif: "data/processed/uranium_consensus.tif"
+  models:
+    dir: "models"
+    anomaly_model: "models/anomaly_pipeline.joblib"
+  reports:
+    dir: "reports"
+    feature_diagnostics: "reports/feature_diagnostics.png"
+    mpm_summary: "reports/madagascar_uranium_mpm.png"
+
+alteration:
+  # Expected band names / indices fallback
+  band_names: ["clay_alteration", "ferrous_iron", "ferric_iron"]
+  percentiles: [2.0, 98.0]
+
+weights:
+  # Knowledge-driven AHP/fuzzy overlay heuristic weights (sums to 1.0)
+  grav_bouguer_hgm: 0.16
+  grav_contrast: 0.14
+  mag_hgm: 0.16
+  mag_anomaly: 0.10
+  dem_lineaments: 0.14
+  dem_trap: 0.08
+  dem_curvature: 0.06
+  alt_clay: 0.08
+  alt_ferric: 0.08
+
+unsupervised:
+  contamination: 0.05
+  n_estimators: 150
+  pca_components: 4
+  random_state: 42
+  consensus_knowledge_weight: 0.75
+  consensus_anomaly_weight: 0.25
+
+rendering:
+  colormap: "turbo"
+  default_min_score: 0.0
