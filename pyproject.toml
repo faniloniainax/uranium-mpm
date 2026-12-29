@@ -35,3 +35,6 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+uranium_mpm = ["web/*.html", "web/*.css", "web/*.js"]
