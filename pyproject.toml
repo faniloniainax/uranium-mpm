@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uranium-mpm"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy",
+    "pandas",
+    "geopandas",
+    "rasterio",
+    "rioxarray",
+    "xarray",
+    "shapely",
+    "pyproj",
+    "scipy",
+    "scikit-learn",
+    "lightgbm",
+    "matplotlib",
+    "tqdm",
+    "fastapi",
+    "uvicorn[standard]",
+    "pillow",
+    "pyyaml",
+    "joblib",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "httpx",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
