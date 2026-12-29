@@ -5,6 +5,7 @@ from typing import Any, Dict, List
 
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
+import numpy as np
 import rasterio
 
 from uranium_mpm.config import load_config
