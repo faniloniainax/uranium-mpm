@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="fr">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#10251f">
+  <title>Carte du potentiel uranifère — Madagascar</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="/static/map.css">
+</head>
+
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Retour à la carte">
+      <span class="brand-mark" aria-hidden="true">U</span>
+      <span><strong>Uranium MPM</strong><small>Madagascar · aperçu cartographique</small></span>
+    </a>
+    <a class="docs-link" href="/docs" target="_blank" rel="noreferrer">Documentation API <span
+        aria-hidden="true">↗</span></a>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar" aria-label="Contrôles de la carte">
+      <div class="panel-heading">
+        <p class="eyebrow">Exploration des résultats</p>
+        <h1>Carte de potentiel</h1>
+        <p class="intro">Choisissez un modèle, explorez Madagascar et cliquez sur la carte pour consulter les scores du
+          point.</p>
+      </div>
+
+      <section class="control-group">
+        <label for="layer-select">Modèle affiché</label>
+        <select id="layer-select">
+          <option value="consensus">Consensus</option>
+          <option value="knowledge">Score fondé sur les connaissances</option>
+          <option value="anomaly">Score d'anomalie</option>
+        </select>
+        <p class="help-text" id="layer-description">Combine le score fondé sur les connaissances et le score d'anomalie.
+        </p>
+      </section>
+
+      <section class="control-group">
+        <div class="range-heading"><label for="opacity-range">Opacité de la couche</label><output id="opacity-value">82
+            %</output></div>
+        <input id="opacity-range" type="range" min="15" max="100" value="82">
+      </section>
+
+      <section class="legend-card" aria-label="Légende du score">
+        <div class="legend-heading"><span>Légende</span><span>Score relatif</span></div>
+        <div class="legend-bar" aria-hidden="true"></div>
+        <div class="legend-scale"><span>Faible</span><span>Élevé</span></div>
+      </section>
+
+      <section class="point-card" aria-live="polite">
+        <div class="point-card-heading">
+          <div>
+            <p class="eyebrow">Valeurs au point</p>
+            <h2 id="point-title">Cliquez sur la carte</h2>
+          </div><span class="pin-icon" aria-hidden="true">⌖</span>
+        </div>
+        <p class="coordinates" id="point-coordinates">Aucun emplacement sélectionné</p>
+        <div class="score-list" id="score-list">
+          <div class="score-row selected" data-score="consensus"><span>Consensus</span><strong>—</strong></div>
+          <div class="score-row" data-score="knowledge"><span>Connaissances</span><strong>—</strong></div>
+          <div class="score-row" data-score="anomaly"><span>Anomalie</span><strong>—</strong></div>
+          <div class="score-row muted" id="coverage-row"><span>Couverture des données</span><strong>—</strong></div>
+        </div>
+        <p class="status-message" id="status-message">Sélectionnez un point pour interroger les scores.</p>
+      </section>
+
+      <p class="disclaimer">Repérage préliminaire uniquement. Un score élevé n'est ni une probabilité de découverte ni
+        une preuve de présence d'uranium.</p>
+    </aside>
+
+    <section class="map-shell" aria-label="Carte interactive de Madagascar">
+      <div id="map" role="application" aria-label="Carte interactive, déplaçable et zoomable de Madagascar"></div>
+      <div class="map-badge"><span class="live-dot"></span><span id="map-layer-name">Consensus</span></div>
+      <div class="map-hint">Glisser pour déplacer · molette ou pincement pour zoomer</div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="/static/map.js"></script>
+</body>
+
+</html>
