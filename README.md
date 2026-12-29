@@ -1,10 +1,10 @@
 # Cartographie du potentiel uranifère à Madagascar
 
-## Membres du groupe
+## Membres du groupe (M1 GB Groupe 1)
 
-- **2818** — RAHARIMALALA Jeanne Elalie Rosia
-- **2838** — RAKOTONAIVO Faniloniaina Andy
-- **2890** — RALAIVAO Ambinintsoa Francky
+- **2818** - RAHARIMALALA Jeanne Elalie Rosia
+- **2838** - RAKOTONAIVO Faniloniaina Andy
+- **2890** - RALAIVAO Ambinintsoa Francky
 
 ## Présentation
 
@@ -130,10 +130,10 @@ python scripts/serve_api.py
 
 Par défaut, l'API écoute sur le port `8000`. Ouvrir `http://127.0.0.1:8000/docs` pour consulter et essayer les routes interactives. Routes principales :
 
-- `GET /health` — vérifier que le service répond.
-- `GET /heatmap/consensus.png` — obtenir une image de la carte de consensus. Remplacer `consensus` par `knowledge`, `anomaly` ou `coverage` pour les autres couches. Le paramètre `min_score` masque les valeurs inférieures au seuil ; `colormap` choisit la palette.
-- `GET /heatmap/consensus/meta` — obtenir les limites géographiques et les métadonnées de la couche.
-- `GET /query?lat=-18.9&lon=47.5` — lire les scores près d'un point. Les coordonnées sont en latitude et longitude WGS84.
+- `GET /health` - vérifier que le service répond.
+- `GET /heatmap/consensus.png` - obtenir une image de la carte de consensus. Remplacer `consensus` par `knowledge`, `anomaly` ou `coverage` pour les autres couches. Le paramètre `min_score` masque les valeurs inférieures au seuil ; `colormap` choisit la palette.
+- `GET /heatmap/consensus/meta` - obtenir les limites géographiques et les métadonnées de la couche.
+- `GET /query?lat=-18.9&lon=47.5` - lire les scores près d'un point. Les coordonnées sont en latitude et longitude WGS84.
 
 Les noms des couches et les clés structurées de l'API (`knowledge`, `anomaly`, `consensus`, `coverage`) restent en anglais pour correspondre aux noms utilisés dans le code et les réponses JSON.
 
