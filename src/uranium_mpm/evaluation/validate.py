@@ -31,7 +31,7 @@ def compute_prediction_area_stats(raster_arr: np.ndarray) -> Dict[str, float]:
 
 def generate_feature_stack_audit(features_ds: xr.Dataset, output_path: str | Path) -> None:
     """Generate a multi-panel audit map of all features showing footprint, data range, and nodata."""
-    vars_list = [v for v in features_ds.data_vars.keys()]
+    vars_list = [v for v in features_ds.data_vars.keys() if features_ds[v].ndim == 2]
     if not vars_list:
         return
 
