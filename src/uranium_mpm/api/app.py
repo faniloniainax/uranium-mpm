@@ -16,8 +16,8 @@ from uranium_mpm.mapping.render import (
 )
 
 app = FastAPI(
-    title="Madagascar Uranium MPM Heatmap Service",
-    description="Knowledge-driven and unsupervised mineral prospectivity mapping service.",
+    title="Service de cartes du potentiel uranifère à Madagascar",
+    description="Service de cartographie du potentiel minéral fondée sur des indicateurs et la détection d'anomalies.",
     version="0.1.0",
 )
 
@@ -39,9 +39,9 @@ LAYER_MAP = {
 }
 
 DISCLAIMER = (
-    "Preliminary greenfield heuristic screening based on open-source structural, "
-    "geophysical, and multispectral proxies. No radiometrics, direct geochemistry, "
-    "or ground truth deposit labels were used."
+    "Repérage préliminaire de zones peu explorées, fondé sur des indicateurs structuraux, "
+    "géophysiques et multispectraux issus de données ouvertes. Aucune donnée radiométrique, "
+    "analyse géochimique directe ni étiquette de gisement de référence n'a été utilisée."
 )
 
 
@@ -49,14 +49,14 @@ def _get_tif_path(layer: str) -> Path:
     if layer not in LAYER_MAP:
         raise HTTPException(
             status_code=400,
-            detail=f"Unknown layer '{layer}'. Must be one of: {list(LAYER_MAP.keys())}",
+            detail=f"Couche inconnue « {layer} ». Valeurs possibles : {list(LAYER_MAP.keys())}",
         )
     key = LAYER_MAP[layer]
     path = Path(cfg["paths"]["processed"].get(key, f"data/processed/uranium_{layer}.tif"))
     if not path.exists():
         raise HTTPException(
             status_code=404,
-            detail=f"Layer '{layer}' raster not found at '{path}'. Run pipeline first.",
+            detail=f"Raster de la couche « {layer} » introuvable à « {path} ». Exécutez d'abord le pipeline.",
         )
     return path
 
@@ -69,8 +69,8 @@ def health() -> Dict[str, str]:
 @app.get("/heatmap/{layer}.png")
 def get_heatmap_png(
     layer: str,
-    min_score: float = Query(0.0, ge=0.0, le=1.0, description="Minimum prospectivity score threshold"),
-    colormap: str = Query("turbo", description="Matplotlib colormap name (e.g. turbo, inferno)"),
+    min_score: float = Query(0.0, ge=0.0, le=1.0, description="Seuil minimal du score de potentiel"),
+    colormap: str = Query("turbo", description="Nom de la palette Matplotlib (par exemple turbo, inferno)"),
 ):
     tif_path = _get_tif_path(layer)
     png_bytes = render_score_to_rgba_png(tif_path, colormap_name=colormap, min_score=min_score)
@@ -86,7 +86,7 @@ def get_layer_metadata(layer: str) -> Dict[str, Any]:
         "crs": "EPSG:4326",
         "bounds": bounds,
         "format": "RGBA PNG",
-        "description": f"Madagascar Uranium Prospectivity [{layer}]",
+        "description": f"Potentiel uranifère à Madagascar [{layer}]",
         "model_type": "label_free_proxy_screening",
         "disclaimer": DISCLAIMER,
     }
@@ -94,8 +94,8 @@ def get_layer_metadata(layer: str) -> Dict[str, Any]:
 
 @app.get("/query")
 def query_point(
-    lat: float = Query(..., ge=-90.0, le=90.0, description="WGS84 Latitude"),
-    lon: float = Query(..., ge=-180.0, le=180.0, description="WGS84 Longitude"),
+    lat: float = Query(..., ge=-90.0, le=90.0, description="Latitude WGS84"),
+    lon: float = Query(..., ge=-180.0, le=180.0, description="Longitude WGS84"),
 ) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "coordinates": {"lat": lat, "lon": lon},

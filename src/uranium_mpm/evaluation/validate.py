@@ -49,7 +49,7 @@ def generate_feature_stack_audit(features_ds: xr.Dataset, output_path: str | Pat
         valid_pct = round(float(np.sum(~np.isnan(data))) / max(1, data.size) * 100.0, 1)
 
         im = ax.imshow(data, cmap="viridis", vmin=0.0, vmax=1.0 if "mask" not in var_name else 1)
-        ax.set_title(f"{var_name}\n(valid: {valid_pct}%)", fontsize=9)
+        ax.set_title(f"{var_name}\n(valide : {valid_pct} %)", fontsize=9)
         ax.axis("off")
         fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
 
@@ -57,7 +57,7 @@ def generate_feature_stack_audit(features_ds: xr.Dataset, output_path: str | Pat
     for j in range(i + 1, len(axes)):
         axes[j].axis("off")
 
-    plt.suptitle("Feature Stack Audit & Spatial Footprints", fontsize=14, y=0.99)
+    plt.suptitle("Contrôle des indicateurs et de leur couverture spatiale", fontsize=14, y=0.99)
     plt.tight_layout()
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +67,10 @@ def generate_feature_stack_audit(features_ds: xr.Dataset, output_path: str | Pat
 
 def generate_diagnostics_plot(features_ds: xr.Dataset, output_path: str | Path) -> None:
     """Generate land-masked correlation matrix, feature distributions, and P-A curves."""
-    vars_list = [v for v in features_ds.data_vars.keys() if v != "valid_land_mask"]
+    vars_list = [
+        v for v in features_ds.data_vars.keys()
+        if v != "valid_land_mask" and features_ds[v].ndim == 2
+    ]
     if not vars_list:
         return
 
@@ -105,13 +108,13 @@ def generate_diagnostics_plot(features_ds: xr.Dataset, output_path: str | Path) 
     axes[0].set_yticks(range(len(corr.columns)))
     axes[0].set_xticklabels(corr.columns, rotation=90, fontsize=8)
     axes[0].set_yticklabels(corr.columns, fontsize=8)
-    axes[0].set_title("Feature Inter-Correlation", pad=20)
+    axes[0].set_title("Corrélation entre indicateurs", pad=20)
 
     # 2. Boxplot of normalized distributions
     norm_sample = (df_sample - df_sample.min()) / (df_sample.max() - df_sample.min() + 1e-6)
     axes[1].boxplot([norm_sample[c].values for c in norm_sample.columns], tick_labels=list(norm_sample.columns))
     axes[1].set_xticklabels(norm_sample.columns, rotation=90, fontsize=8)
-    axes[1].set_title("Feature Distributions (Valid Master Land)")
+    axes[1].set_title("Distribution des indicateurs (terres valides)")
     axes[1].grid(True, linestyle="--", alpha=0.5)
 
     # 3. Cumulative Area-Threshold Curve
@@ -121,9 +124,9 @@ def generate_diagnostics_plot(features_ds: xr.Dataset, output_path: str | Path) 
         area_pcts = [np.sum(vals >= t) / len(vals) * 100.0 for t in thresholds]
         axes[2].plot(thresholds, area_pcts, label=c)
 
-    axes[2].set_xlabel("Score Threshold")
-    axes[2].set_ylabel("Surface Area Above Threshold (%)")
-    axes[2].set_title("Prediction-Area Cumulative Profile")
+    axes[2].set_xlabel("Seuil du score")
+    axes[2].set_ylabel("Surface au-dessus du seuil (%)")
+    axes[2].set_title("Surface cumulée selon le seuil")
     axes[2].legend(fontsize=8)
     axes[2].grid(True, linestyle="--", alpha=0.5)
 
@@ -157,19 +160,19 @@ def generate_summary_maps(cfg: Dict[str, Any]) -> None:
     # Top row: Maps
     ax0 = fig.add_subplot(gs[0, 0])
     im0 = ax0.imshow(d_k, cmap=cmap, vmin=0, vmax=1)
-    ax0.set_title("Knowledge-Driven MPM Score")
+    ax0.set_title("Score fondé sur les connaissances")
     ax0.axis("off")
     fig.colorbar(im0, ax=ax0, fraction=0.035, pad=0.02)
 
     ax1 = fig.add_subplot(gs[0, 1])
     im1 = ax1.imshow(d_a, cmap=cmap, vmin=0, vmax=1)
-    ax1.set_title("Unsupervised Anomaly Score")
+    ax1.set_title("Score d'anomalie non supervisé")
     ax1.axis("off")
     fig.colorbar(im1, ax=ax1, fraction=0.035, pad=0.02)
 
     ax2 = fig.add_subplot(gs[0, 2])
     im2 = ax2.imshow(d_c, cmap=cmap, vmin=0, vmax=1)
-    ax2.set_title("Consensus Prospectivity (Gated / Blend)")
+    ax2.set_title("Consensus du potentiel (modulé / pondéré)")
     ax2.axis("off")
     fig.colorbar(im2, ax=ax2, fraction=0.035, pad=0.02)
 
@@ -177,19 +180,19 @@ def generate_summary_maps(cfg: Dict[str, Any]) -> None:
     ax3 = fig.add_subplot(gs[1, 0])
     vk = d_k[~np.isnan(d_k)]
     ax3.hist(vk, bins=40, range=(0, 1), color="#2b5c8f", alpha=0.8)
-    ax3.set_title(f"Mean: {np.mean(vk):.2f} | P90: {np.percentile(vk, 90):.2f}" if len(vk) > 0 else "")
+    ax3.set_title(f"Moyenne : {np.mean(vk):.2f} | 90e centile : {np.percentile(vk, 90):.2f}" if len(vk) > 0 else "")
     ax3.set_xlim(0, 1)
 
     ax4 = fig.add_subplot(gs[1, 1])
     va = d_a[~np.isnan(d_a)]
     ax4.hist(va, bins=40, range=(0, 1), color="#e27c38", alpha=0.8)
-    ax4.set_title(f"Mean: {np.mean(va):.2f} | P90: {np.percentile(va, 90):.2f}" if len(va) > 0 else "")
+    ax4.set_title(f"Moyenne : {np.mean(va):.2f} | 90e centile : {np.percentile(va, 90):.2f}" if len(va) > 0 else "")
     ax4.set_xlim(0, 1)
 
     ax5 = fig.add_subplot(gs[1, 2])
     vc = d_c[~np.isnan(d_c)]
     ax5.hist(vc, bins=40, range=(0, 1), color="#358e51", alpha=0.8)
-    ax5.set_title(f"Mean: {np.mean(vc):.2f} | P90: {np.percentile(vc, 90):.2f}" if len(vc) > 0 else "")
+    ax5.set_title(f"Moyenne : {np.mean(vc):.2f} | 90e centile : {np.percentile(vc, 90):.2f}" if len(vc) > 0 else "")
     ax5.set_xlim(0, 1)
 
     plt.tight_layout()

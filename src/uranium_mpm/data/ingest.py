@@ -119,7 +119,7 @@ def parse_icgem_gdf(filepath: str | Path) -> pd.DataFrame:
         df["longitude"] = np.where(df["longitude"] > 180.0, df["longitude"] - 360.0, df["longitude"])
 
     logger.info(
-        "Parsed GDF %s: rows=%d | lat=[%.2f, %.2f] | lon=[%.2f, %.2f] | value min=%.2f, max=%.2f, std=%.2f",
+        "Fichier GDF %s analysé : lignes=%d | lat=[%.2f, %.2f] | lon=[%.2f, %.2f] | valeur min=%.2f, max=%.2f, écart-type=%.2f",
         path.name,
         len(df),
         float(df["latitude"].min()),
@@ -277,7 +277,7 @@ def interpolate_gdf_to_grid(
 
     valid_vals = interp_grid[~np.isnan(interp_grid)]
     logger.info(
-        "Interpolated %s onto grid: valid_pixels=%d | min=%.2f, max=%.2f, mean=%.2f, std=%.2f",
+        "Interpolation de %s sur la grille : pixels valides=%d | min=%.2f, max=%.2f, moyenne=%.2f, écart-type=%.2f",
         var_name,
         len(valid_vals),
         float(np.min(valid_vals)) if len(valid_vals) else np.nan,
@@ -448,7 +448,7 @@ def ingest_all(cfg: Dict[str, Any]) -> xr.Dataset:
     # 6. Inspect MPK (best effort)
     mpk_info = inspect_mpk_reference(paths["raw"]["mpk_ref"])
     if mpk_info:
-        logger.info("MPK Reference inspected: %s", mpk_info)
+        logger.info("Référence MPK inspectée : %s", mpk_info)
 
     ds = xr.Dataset(dataset_dict)
     interim_nc = paths["interim"]["harmonized_stack"]

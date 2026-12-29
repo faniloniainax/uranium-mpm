@@ -220,7 +220,7 @@ def build_all_features(ds: xr.Dataset, cfg: Dict[str, Any]) -> xr.Dataset:
         non_nan_v = v_arr[~np.isnan(v_arr)]
         std_v = float(np.std(non_nan_v)) if len(non_nan_v) > 0 else 0.0
         logger.info(
-            "Feature %s on master land mask: count=%d, min=%.4f, max=%.4f, mean=%.4f, std=%.4f",
+            "Indicateur %s sur le masque terrestre : nombre=%d, min=%.4f, max=%.4f, moyenne=%.4f, écart-type=%.4f",
             grav_name,
             len(non_nan_v),
             float(np.min(non_nan_v)) if len(non_nan_v) else np.nan,
@@ -229,7 +229,7 @@ def build_all_features(ds: xr.Dataset, cfg: Dict[str, Any]) -> xr.Dataset:
             std_v,
         )
         if std_v <= 1e-6:
-            logger.error("WARNING: Feature %s has zero or near-zero variance on master land mask!", grav_name)
+            logger.error("AVERTISSEMENT : l'indicateur %s a une variance nulle ou presque sur le masque terrestre.", grav_name)
 
     # 3. Magnetics Features
     mag_key = "magnetics_1" if "magnetics_1" in ds else (
