@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 import pandas as pd
 import rasterio
+from rasterio.crs import CRS
 from rasterio.enums import Resampling
 from rasterio.warp import calculate_default_transform, reproject
 import rioxarray  # noqa: F401
@@ -123,8 +124,10 @@ def create_or_load_master_grid(
 
     with rasterio.open(path) as src:
         bounds = wgs84_bounds or (43.0, -25.7, 50.5, -11.8)
+        src_crs = src.crs if src.crs is not None else CRS.from_epsg(4326)
+
         transform, width, height = calculate_default_transform(
-            src.crs,
+            src_crs,
             target_crs,
             src.width,
             src.height,
@@ -149,7 +152,7 @@ def create_or_load_master_grid(
             source=src_data,
             destination=destination,
             src_transform=src.transform,
-            src_crs=src.crs,
+            src_crs=src_crs,
             dst_transform=transform,
             dst_crs=target_crs,
             resampling=Resampling.bilinear,
@@ -163,7 +166,7 @@ def create_or_load_master_grid(
             source=src_mask.astype(np.uint8),
             destination=dst_mask,
             src_transform=src.transform,
-            src_crs=src.crs,
+            src_crs=src_crs,
             dst_transform=transform,
             dst_crs=target_crs,
             resampling=Resampling.nearest,
@@ -249,16 +252,10 @@ def match_raster_to_grid(
     result = {}
     with rasterio.open(path) as src:
         dst_crs = str(master_da.rio.crs)
-        rx = float(master_da.rio.resolution()[0])
-        ry = float(master_da.rio.resolution()[1])
-        dst_transform = rasterio.transform.from_bounds(
-            master_da.x.min().item() - rx / 2.0,
-            master_da.y.min().item() - ry / 2.0,
-            master_da.x.max().item() + rx / 2.0,
-            master_da.y.max().item() + ry / 2.0,
-            master_da.shape[1],
-            master_da.shape[0],
-        )
+        dst_transform = master_da.rio.transform()
+
+        # Handle missing CRS in source GeoTIFF (e.g. EMAG2 default is EPSG:4326)
+        src_crs = src.crs if src.crs is not None else CRS.from_epsg(4326)
 
         for b_idx in range(1, src.count + 1):
             src_b = src.read(b_idx).astype(np.float32)
@@ -275,7 +272,7 @@ def match_raster_to_grid(
                 source=src_b,
                 destination=dst_arr,
                 src_transform=src.transform,
-                src_crs=src.crs,
+                src_crs=src_crs,
                 dst_transform=dst_transform,
                 dst_crs=dst_crs,
                 resampling=Resampling.bilinear,
