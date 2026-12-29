@@ -6,6 +6,11 @@ grid:
   resolution: 1000.0  # meters
   wgs84_bounds: [43.0, -25.7, 50.5, -11.8]  # [min_lon, min_lat, max_lon, max_lat]
 
+masking:
+  land_mask_erosion_pixels: 2
+  require_intersection: true
+  min_dem_valid_elevation: -50.0  # Discard ocean bathymetry / sea-level padding below threshold
+
 paths:
   raw:
     dem: "data/raw/dem/mdg_msk_alt/MDG_msk_alt.vrt"
@@ -26,15 +31,17 @@ paths:
   models:
     dir: "models"
     anomaly_model: "models/anomaly_pipeline.joblib"
+    mask_stats: "models/mask_stats.json"
   reports:
     dir: "reports"
+    feature_audit: "reports/feature_stack_audit.png"
     feature_diagnostics: "reports/feature_diagnostics.png"
     mpm_summary: "reports/madagascar_uranium_mpm.png"
 
 alteration:
   # Expected band names / indices fallback
   band_names: ["clay_alteration", "ferrous_iron", "ferric_iron"]
-  percentiles: [2.0, 98.0]
+  percentiles: [3.0, 97.0]
 
 weights:
   # Knowledge-driven AHP/fuzzy overlay heuristic weights (sums to 1.0)
@@ -53,6 +60,7 @@ unsupervised:
   n_estimators: 150
   pca_components: 4
   random_state: 42
+  consensus_mode: "gated"  # "gated" (knowledge * (0.5 + 0.5 * anomaly)) or "linear"
   consensus_knowledge_weight: 0.75
   consensus_anomaly_weight: 0.25
 

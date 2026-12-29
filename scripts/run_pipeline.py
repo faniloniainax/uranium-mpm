@@ -15,6 +15,7 @@ from uranium_mpm.data.ingest import ingest_all
 from uranium_mpm.evaluation.validate import (
     compute_prediction_area_stats,
     generate_diagnostics_plot,
+    generate_feature_stack_audit,
     generate_summary_maps,
 )
 from uranium_mpm.features.build_features import build_all_features
@@ -31,9 +32,14 @@ def main() -> None:
     interim_ds = ingest_all(cfg)
     print(f"Harmonized dataset ready with variables: {list(interim_ds.data_vars.keys())}")
 
-    print("=== Step 2: Building Indicator Features ===")
+    print("=== Step 2: Building Indicator Features & Land Mask ===")
     features_ds = build_all_features(interim_ds, cfg)
     print(f"Features created: {list(features_ds.data_vars.keys())}")
+
+    audit_path = cfg.get("paths", {}).get("reports", {}).get("feature_audit")
+    if audit_path:
+        print(f"Exporting feature stack spatial audit to {audit_path}")
+        generate_feature_stack_audit(features_ds, audit_path)
 
     print("=== Step 3: Prospectivity Modeling (Knowledge + Anomaly) ===")
     model_maps = run_modeling(features_ds, cfg)

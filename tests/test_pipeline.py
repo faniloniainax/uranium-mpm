@@ -61,13 +61,18 @@ def test_features_and_score_bounds(tmp_path: Path):
     x = np.linspace(400000, 420000, 20)
     y = np.linspace(7500000, 7520000, 20)
     dem_arr = np.random.uniform(100, 1000, (20, 20)).astype(np.float32)
-    dem_arr[0, 0] = np.nan
+    dem_arr[0, :] = np.nan  # boundary nodata
+    dem_arr[:, 0] = np.nan
 
     da_dem = xr.DataArray(dem_arr, coords={"y": y, "x": x}, dims=["y", "x"], name="dem")
     da_dem.rio.write_crs("EPSG:32738", inplace=True)
 
+    land_mask = ~np.isnan(dem_arr)
+    da_mask = xr.DataArray(land_mask.astype(np.uint8), coords={"y": y, "x": x}, dims=["y", "x"], name="land_mask")
+
     ds = xr.Dataset({
         "dem": da_dem,
+        "land_mask": da_mask,
         "gravity_bouguer": xr.full_like(da_dem, 20.0),
         "gravity_freeair": xr.full_like(da_dem, 10.0),
         "magnetics_1": xr.full_like(da_dem, 150.0),
@@ -77,24 +82,39 @@ def test_features_and_score_bounds(tmp_path: Path):
 
     cfg = load_config()
     cfg["paths"]["processed"]["feature_stack"] = str(tmp_path / "features.nc")
+    cfg["paths"]["models"]["mask_stats"] = str(tmp_path / "mask_stats.json")
+    cfg["paths"]["models"]["anomaly_model"] = str(tmp_path / "anomaly_model.joblib")
     features_ds = build_all_features(ds, cfg)
 
     assert "dem_slope" in features_ds
     assert "dem_curvature" in features_ds
     assert "grav_bouguer_hgm" in features_ds
     assert "mag_hgm" in features_ds
+    assert "valid_land_mask" in features_ds
+
+    # Boundary cells should be cleanly masked, not explosive edge gradients
+    assert np.isnan(features_ds["dem_slope"].values[0, 0])
 
     # Test knowledge overlay
-    k_map = build_knowledge_overlay(features_ds, cfg["weights"])
+    k_map = build_knowledge_overlay(features_ds, cfg["weights"], land_mask=features_ds["valid_land_mask"].values > 0)
     valid_k = k_map[~np.isnan(k_map)]
+    assert len(valid_k) > 0
     assert np.all((valid_k >= 0.0) & (valid_k <= 1.0))
 
     # Test unsupervised branch
     cfg["unsupervised"]["n_estimators"] = 10
     cfg["unsupervised"]["pca_components"] = 2
-    anom_map, _ = fit_unsupervised_anomaly(features_ds, cfg)
+    anom_map, _ = fit_unsupervised_anomaly(
+        features_ds, cfg, land_mask=features_ds["valid_land_mask"].values > 0
+    )
     valid_a = anom_map[~np.isnan(anom_map)]
+    assert len(valid_a) > 0
     assert np.all((valid_a >= 0.0) & (valid_a <= 1.0))
+    # Outer nodata border cells must remain NaN
+    assert np.isnan(anom_map[0, 0])
+
+    # Verify mask_stats.json was created
+    assert Path(cfg["paths"]["models"]["mask_stats"]).exists()
 
     # Test stats
     stats = compute_prediction_area_stats(k_map)
@@ -147,7 +167,6 @@ def test_png_render_and_alpha_transparency(tmp_path: Path):
 
 
 def test_api_endpoints(tmp_path: Path, monkeypatch):
-    # Setup dummy GeoTIFFs for API test
     tif_path = tmp_path / "test_api_consensus.tif"
     arr = np.array([[0.85, 0.2], [np.nan, 0.65]], dtype=np.float32)
     transform = from_bounds(45.0, -20.0, 47.0, -18.0, 2, 2)

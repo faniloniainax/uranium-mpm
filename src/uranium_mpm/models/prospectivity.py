@@ -1,5 +1,7 @@
-"""Uranium prospectivity modeling combining knowledge-driven and unsupervised anomaly detection."""
+"""Uranium prospectivity modeling combining fuzzy knowledge overlay and unsupervised anomaly detection."""
 
+import json
+import logging
 from pathlib import Path
 from typing import Any, Dict, Tuple
 import warnings
@@ -13,6 +15,8 @@ from sklearn.ensemble import IsolationForest
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 import xarray as xr
+
+logger = logging.getLogger(__name__)
 
 
 def export_geotiff_wgs84(
@@ -67,16 +71,16 @@ def export_geotiff_wgs84(
 def build_knowledge_overlay(
     features_ds: xr.Dataset,
     weights: Dict[str, float] | None = None,
+    land_mask: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Compute knowledge-driven index via weighted overlay of fuzzy [0, 1] features."""
-    var_names = list(features_ds.data_vars.keys())
+    """Compute knowledge-driven index via pixel-adaptive weighted overlay of fuzzy [0, 1] features."""
+    var_names = [v for v in features_ds.data_vars.keys() if v != "valid_land_mask"]
     if not var_names:
         raise ValueError("features_ds contains no data variables.")
 
     if weights is None:
         weights = {v: 1.0 / len(var_names) for v in var_names}
 
-    # Match weights to available variables
     active_weights: Dict[str, float] = {}
     for v in var_names:
         w = float(weights.get(v, 0.0))
@@ -94,48 +98,75 @@ def build_knowledge_overlay(
     accum = np.zeros((h, w), dtype=np.float64)
     weight_accum = np.zeros((h, w), dtype=np.float64)
 
+    # Track distributions
     for v, weight in active_weights.items():
         arr = features_ds[v].values.astype(np.float64)
         valid = ~np.isnan(arr)
-        # Rescale feature defensively into [0, 1] if not strictly bounded
-        valid_vals = arr[valid]
-        if valid_vals.size > 0:
-            vmin = np.nanmin(valid_vals)
-            vmax = np.nanmax(valid_vals)
-            if vmax > vmin and (vmin < 0.0 or vmax > 1.0):
-                arr = (arr - vmin) / (vmax - vmin)
+        if land_mask is not None:
+            valid &= land_mask
 
-        arr = np.clip(arr, 0.0, 1.0)
+        # Dynamic contrast stretch on land
+        if np.any(valid):
+            vals = arr[valid]
+            p5 = float(np.percentile(vals, 5.0))
+            p95 = float(np.percentile(vals, 95.0))
+            if p95 > p5:
+                arr = np.clip((arr - p5) / (p95 - p5), 0.0, 1.0)
+            else:
+                arr = np.clip(arr, 0.0, 1.0)
+
         accum += np.where(valid, arr * weight, 0.0)
         weight_accum += np.where(valid, weight, 0.0)
 
-    has_data = weight_accum > 0
+    has_data = weight_accum > 0.1
+    if land_mask is not None:
+        has_data &= land_mask
+
     score = np.full((h, w), np.nan, dtype=np.float32)
     score[has_data] = np.clip(accum[has_data] / weight_accum[has_data], 0.0, 1.0).astype(np.float32)
+
+    # Linear contrast enhancement across valid land cells to avoid score compression
+    valid_score = score[has_data]
+    if valid_score.size > 10:
+        sp5 = float(np.percentile(valid_score, 2.0))
+        sp98 = float(np.percentile(valid_score, 98.0))
+        if sp98 > sp5:
+            score[has_data] = np.clip((valid_score - sp5) / (sp98 - sp5), 0.0, 1.0).astype(np.float32)
+
+        p95 = float(np.percentile(score[has_data], 95.0))
+        mean_val = float(np.mean(score[has_data]))
+        if mean_val < 0.25 or p95 < 0.55:
+            logger.warning("Knowledge score range is compressed: mean=%.2f, p95=%.2f", mean_val, p95)
+
     return score
 
 
 def fit_unsupervised_anomaly(
     features_ds: xr.Dataset,
     cfg: Dict[str, Any],
+    land_mask: np.ndarray | None = None,
 ) -> Tuple[np.ndarray, Pipeline]:
-    """Fit StandardScaler + PCA + IsolationForest pipeline and compute anomaly scores in [0, 1]."""
+    """Fit StandardScaler + PCA + IsolationForest strictly on interior valid land pixels."""
     unsup_cfg = cfg.get("unsupervised", {})
     n_estimators = int(unsup_cfg.get("n_estimators", 150))
     contamination = unsup_cfg.get("contamination", "auto")
     random_state = int(unsup_cfg.get("random_state", 42))
     pca_components = int(unsup_cfg.get("pca_components", 4))
 
-    var_names = list(features_ds.data_vars.keys())
+    var_names = [v for v in features_ds.data_vars.keys() if v != "valid_land_mask"]
     first_da = features_ds[var_names[0]]
     shape = first_da.shape
 
     stacked = np.stack([features_ds[v].values for v in var_names], axis=-1)
     flat = stacked.reshape(-1, len(var_names))
 
-    valid_mask = ~np.isnan(flat).all(axis=1)
-    n_valid = int(np.sum(valid_mask))
+    # Mask strictly to land_mask if available
+    if land_mask is not None:
+        flat_mask = land_mask.ravel() & (~np.isnan(flat).all(axis=1))
+    else:
+        flat_mask = ~np.isnan(flat).all(axis=1)
 
+    n_valid = int(np.sum(flat_mask))
     anomaly_map = np.full(flat.shape[0], np.nan, dtype=np.float32)
 
     n_feats = len(var_names)
@@ -152,16 +183,37 @@ def fit_unsupervised_anomaly(
         )),
     ])
 
-    if n_valid >= 10:
-        valid_data = flat[valid_mask].copy()
+    mask_stats: Dict[str, Any] = {
+        "total_pixels": int(flat.shape[0]),
+        "valid_land_pixels": n_valid,
+        "masked_ratio": float(round((flat.shape[0] - n_valid) / flat.shape[0], 4)),
+        "variables": var_names,
+        "feature_summary": {},
+    }
 
-        # Median imputation for sparse missing values across feature columns
+    if n_valid >= 10:
+        valid_data = flat[flat_mask].copy()
+
+        # Document summary stats per variable on valid land
+        for idx, v in enumerate(var_names):
+            col_v = valid_data[:, idx]
+            non_nan = col_v[~np.isnan(col_v)]
+            if len(non_nan) > 0:
+                mask_stats["feature_summary"][v] = {
+                    "min": float(np.min(non_nan)),
+                    "p05": float(np.percentile(non_nan, 5.0)),
+                    "p50": float(np.median(non_nan)),
+                    "p95": float(np.percentile(non_nan, 95.0)),
+                    "max": float(np.max(non_nan)),
+                    "nan_count": int(np.sum(np.isnan(col_v))),
+                }
+
+        # Impute missing values with land medians
         col_medians = np.nanmedian(valid_data, axis=0)
         col_medians = np.nan_to_num(col_medians, nan=0.0)
         nan_indices = np.where(np.isnan(valid_data))
         valid_data[nan_indices] = np.take(col_medians, nan_indices[1])
 
-        # Fit pipeline steps
         scaler = pipeline.named_steps["scaler"]
         pca = pipeline.named_steps["pca"]
         iforest = pipeline.named_steps["isolation_forest"]
@@ -170,7 +222,7 @@ def fit_unsupervised_anomaly(
         pca_data = pca.fit_transform(scaled_data)
         iforest.fit(pca_data)
 
-        # Invert decision function: lower values are anomalies, so -score is higher prospectivity
+        # Invert decision function: lower score = anomaly -> higher score = high prospectivity signature
         raw_scores = -iforest.decision_function(pca_data)
         p_min = float(np.percentile(raw_scores, 2.0))
         p_max = float(np.percentile(raw_scores, 98.0))
@@ -179,16 +231,23 @@ def fit_unsupervised_anomaly(
         else:
             norm_scores = np.full_like(raw_scores, 0.5)
 
-        anomaly_map[valid_mask] = norm_scores.astype(np.float32)
+        anomaly_map[flat_mask] = norm_scores.astype(np.float32)
     elif n_valid > 0:
-        anomaly_map[valid_mask] = 0.5
+        anomaly_map[flat_mask] = 0.5
 
-    # Save model pipeline if path is configured
+    # Save model pipeline and mask stats
     model_save_path = cfg.get("paths", {}).get("models", {}).get("anomaly_model")
     if model_save_path:
         out_p = Path(model_save_path)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         joblib.dump(pipeline, out_p)
+
+    stats_save_path = cfg.get("paths", {}).get("models", {}).get("mask_stats")
+    if stats_save_path:
+        out_s = Path(stats_save_path)
+        out_s.parent.mkdir(parents=True, exist_ok=True)
+        with open(out_s, "w", encoding="utf-8") as f:
+            json.dump(mask_stats, f, indent=2)
 
     return anomaly_map.reshape(shape), pipeline
 
@@ -198,27 +257,52 @@ def run_modeling(features_ds: xr.Dataset, cfg: Dict[str, Any]) -> Dict[str, np.n
     first_var = list(features_ds.data_vars.keys())[0]
     ref_da = features_ds[first_var]
 
+    # Use eroded valid land mask from feature stack if present
+    land_mask = None
+    if "valid_land_mask" in features_ds:
+        land_mask = features_ds["valid_land_mask"].values > 0
+
     weights = cfg.get("weights", {})
-    knowledge_score = build_knowledge_overlay(features_ds, weights=weights)
+    knowledge_score = build_knowledge_overlay(features_ds, weights=weights, land_mask=land_mask)
+    anomaly_score, _ = fit_unsupervised_anomaly(features_ds, cfg=cfg, land_mask=land_mask)
 
-    anomaly_score, _ = fit_unsupervised_anomaly(features_ds, cfg=cfg)
-
-    # Consensus raster = 0.75 * knowledge + 0.25 * anomaly
     unsup_cfg = cfg.get("unsupervised", {})
-    w_k = float(unsup_cfg.get("consensus_knowledge_weight", 0.75))
-    w_a = float(unsup_cfg.get("consensus_anomaly_weight", 0.25))
+    consensus_mode = unsup_cfg.get("consensus_mode", "gated")
 
     valid_k = ~np.isnan(knowledge_score)
     valid_a = ~np.isnan(anomaly_score)
     both = valid_k & valid_a
-    k_only = valid_k & (~valid_a)
-    a_only = (~valid_k) & valid_a
 
     consensus = np.full(knowledge_score.shape, np.nan, dtype=np.float32)
-    consensus[both] = (w_k * knowledge_score[both] + w_a * anomaly_score[both]).astype(np.float32)
-    consensus[k_only] = knowledge_score[k_only].astype(np.float32)
-    consensus[a_only] = anomaly_score[a_only].astype(np.float32)
-    consensus = np.clip(consensus, 0.0, 1.0)
+
+    if consensus_mode == "gated":
+        # Gated fusion: anomaly acts as confidence modulation on knowledge
+        # consensus = knowledge * (0.5 + 0.5 * anomaly)
+        consensus[both] = np.clip(
+            knowledge_score[both] * (0.5 + 0.5 * anomaly_score[both]), 0.0, 1.0
+        ).astype(np.float32)
+        consensus[valid_k & ~valid_a] = knowledge_score[valid_k & ~valid_a]
+    else:
+        # Linear blend
+        w_k = float(unsup_cfg.get("consensus_knowledge_weight", 0.75))
+        w_a = float(unsup_cfg.get("consensus_anomaly_weight", 0.25))
+        consensus[both] = np.clip(
+            w_k * knowledge_score[both] + w_a * anomaly_score[both], 0.0, 1.0
+        ).astype(np.float32)
+        consensus[valid_k & ~valid_a] = knowledge_score[valid_k & ~valid_a]
+        consensus[~valid_k & valid_a] = anomaly_score[~valid_k & valid_a]
+
+    # Re-normalize consensus over valid land to maintain dynamic visual range
+    if land_mask is not None:
+        c_mask = ~np.isnan(consensus) & land_mask
+    else:
+        c_mask = ~np.isnan(consensus)
+
+    if np.sum(c_mask) > 10:
+        c_p2 = float(np.percentile(consensus[c_mask], 2.0))
+        c_p98 = float(np.percentile(consensus[c_mask], 98.0))
+        if c_p98 > c_p2:
+            consensus[c_mask] = np.clip((consensus[c_mask] - c_p2) / (c_p98 - c_p2), 0.0, 1.0).astype(np.float32)
 
     model_maps = {
         "knowledge": knowledge_score,

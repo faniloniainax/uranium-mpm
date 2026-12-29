@@ -1,4 +1,4 @@
-"""Data ingestion and harmonization onto a metric master grid."""
+"""Data ingestion, masking, and harmonization onto a metric master grid."""
 
 import os
 import zipfile
@@ -9,16 +9,16 @@ import numpy as np
 import pandas as pd
 import rasterio
 from rasterio.enums import Resampling
-from rasterio.transform import from_bounds
 from rasterio.warp import calculate_default_transform, reproject
 import rioxarray  # noqa: F401
 from scipy.interpolate import griddata
+from scipy.ndimage import binary_erosion
 import xarray as xr
 
 
 def parse_icgem_gdf(filepath: str | Path) -> pd.DataFrame:
     """Parse ICGEM .gdf gravity anomaly files.
-    
+
     Skips header lines up to 'end_of_head', parsing columns (typically lat, lon, anomaly).
     """
     path = Path(filepath)
@@ -40,12 +40,11 @@ def parse_icgem_gdf(filepath: str | Path) -> pd.DataFrame:
                 past_head = True
                 continue
             if not past_head:
-                # Capture column headers if specified
                 if stripped.lower().startswith("attributes") or stripped.lower().startswith("columns"):
                     parts = stripped.split()
                     header_cols = parts[1:]
                 continue
-            
+
             parts = stripped.split()
             data_lines.append(parts)
 
@@ -56,7 +55,6 @@ def parse_icgem_gdf(filepath: str | Path) -> pd.DataFrame:
     valid_data = [row for row in data_lines if len(row) == first_len]
     arr = np.array(valid_data, dtype=float)
 
-    # Standard ICGEM format: lat, long, anomaly_value, ...
     if header_cols and len(header_cols) == first_len:
         cols = [c.lower() for c in header_cols]
     else:
@@ -67,7 +65,6 @@ def parse_icgem_gdf(filepath: str | Path) -> pd.DataFrame:
             cols[2] = "gravity_anomaly"
 
     df = pd.DataFrame(arr, columns=cols)
-    # Standardize column naming
     lat_cand = [c for c in df.columns if "lat" in c]
     lon_cand = [c for c in df.columns if "lon" in c or "long" in c]
     val_cand = [c for c in df.columns if "anom" in c or "grav" in c or "cl" in c or "bg" in c]
@@ -83,10 +80,7 @@ def parse_icgem_gdf(filepath: str | Path) -> pd.DataFrame:
 
 
 def inspect_mpk_reference(mpk_path: str | Path) -> Optional[Dict[str, Any]]:
-    """Inspect optional ESRI Map Package (.mpk) reference without requiring ArcPy.
-    
-    Returns metadata dict if valid zip/archive, or None.
-    """
+    """Inspect optional ESRI Map Package (.mpk) reference without requiring ArcPy."""
     path = Path(mpk_path)
     if not path.exists():
         return None
@@ -111,26 +105,21 @@ def create_or_load_master_grid(
     target_crs: str = "EPSG:32738",
     target_res: float = 1000.0,
     wgs84_bounds: Optional[Tuple[float, float, float, float]] = None,
-) -> xr.DataArray:
-    """Load DEM and project/resample to target metric grid."""
+    min_elevation: float = -50.0,
+) -> Tuple[xr.DataArray, np.ndarray]:
+    """Load DEM, project/resample to target metric grid, and return master DataArray and clean land mask."""
     path = Path(dem_path)
     if not path.exists():
-        # Fallback synthetic master grid for test/mock environments
-        bounds = wgs84_bounds or (43.0, -25.7, 50.5, -11.8)
-        # Approximate UTM bounding box
+        # Fallback synthetic grid for tests
         x_min, y_min = 300000.0, 7100000.0
         x_max, y_max = 1100000.0, 8700000.0
         x = np.arange(x_min, x_max, target_res)
         y = np.arange(y_max, y_min, -target_res)
         data = np.full((len(y), len(x)), 500.0, dtype=np.float32)
-        da = xr.DataArray(
-            data,
-            coords={"y": y, "x": x},
-            dims=["y", "x"],
-            name="dem",
-        )
+        da = xr.DataArray(data, coords={"y": y, "x": x}, dims=["y", "x"], name="dem")
         da.rio.write_crs(target_crs, inplace=True)
-        return da
+        land_mask = np.ones(data.shape, dtype=bool)
+        return da, land_mask
 
     with rasterio.open(path) as src:
         bounds = wgs84_bounds or (43.0, -25.7, 50.5, -11.8)
@@ -143,18 +132,47 @@ def create_or_load_master_grid(
             resolution=target_res,
         )
 
-        destination = np.zeros((height, width), dtype=np.float32)
+        destination = np.full((height, width), np.nan, dtype=np.float32)
+        src_mask = src.read_masks(1) > 0
+        src_data = src.read(1).astype(np.float32)
+
+        # Check explicit nodata
+        if src.nodata is not None:
+            src_mask &= ~np.isclose(src_data, src.nodata)
+            src_mask &= (src_data != src.nodata)
+
+        # Common GIS nodata sentinel values
+        src_mask &= (src_data > -9990) & (src_data < 99999)
+        src_data[~src_mask] = np.nan
+
         reproject(
-            source=rasterio.band(src, 1),
+            source=src_data,
             destination=destination,
             src_transform=src.transform,
             src_crs=src.crs,
             dst_transform=transform,
             dst_crs=target_crs,
             resampling=Resampling.bilinear,
-            src_nodata=src.nodata,
+            src_nodata=np.nan,
             dst_nodata=np.nan,
         )
+
+        # Reproject valid mask with nearest to keep crisp boundary
+        dst_mask = np.zeros((height, width), dtype=np.uint8)
+        reproject(
+            source=src_mask.astype(np.uint8),
+            destination=dst_mask,
+            src_transform=src.transform,
+            src_crs=src.crs,
+            dst_transform=transform,
+            dst_crs=target_crs,
+            resampling=Resampling.nearest,
+            src_nodata=0,
+            dst_nodata=0,
+        )
+
+        valid_land = (dst_mask > 0) & (~np.isnan(destination)) & (destination > min_elevation)
+        destination[~valid_land] = np.nan
 
         xs = transform[2] + (np.arange(width) + 0.5) * transform[0]
         ys = transform[5] + (np.arange(height) + 0.5) * transform[4]
@@ -166,7 +184,7 @@ def create_or_load_master_grid(
             name="dem",
         )
         da.rio.write_crs(target_crs, inplace=True)
-        return da
+        return da, valid_land
 
 
 def interpolate_gdf_to_grid(
@@ -174,8 +192,9 @@ def interpolate_gdf_to_grid(
     master_da: xr.DataArray,
     var_name: str,
     target_crs: str = "EPSG:32738",
+    land_mask: Optional[np.ndarray] = None,
 ) -> xr.DataArray:
-    """Reproject lat/lon point observations from GDF onto the master metric grid."""
+    """Reproject lat/lon point observations from GDF onto metric grid strictly masking non-land."""
     import pyproj
 
     transformer = pyproj.Transformer.from_crs("EPSG:4326", target_crs, always_xy=True)
@@ -183,11 +202,9 @@ def interpolate_gdf_to_grid(
     points = np.column_stack([px, py])
     values = gdf_df["value"].values
 
-    # Grid coordinates
     xx, yy = np.meshgrid(master_da.x.values, master_da.y.values)
     grid_points = np.column_stack([xx.ravel(), yy.ravel()])
 
-    # Two-step interpolation: linear, then nearest fill
     interp_lin = griddata(points, values, grid_points, method="linear")
     if np.isnan(interp_lin).any():
         interp_near = griddata(points, values, grid_points, method="nearest")
@@ -196,10 +213,11 @@ def interpolate_gdf_to_grid(
 
     interp_grid = interp_lin.reshape(master_da.shape).astype(np.float32)
 
-    # Mask nodata from master DEM
-    if hasattr(master_da, "rio"):
-        nodata_mask = np.isnan(master_da.values)
-        interp_grid[nodata_mask] = np.nan
+    # Strictly enforce valid land mask
+    if land_mask is not None:
+        interp_grid[~land_mask] = np.nan
+    else:
+        interp_grid[np.isnan(master_da.values)] = np.nan
 
     da = xr.DataArray(
         interp_grid,
@@ -215,13 +233,13 @@ def match_raster_to_grid(
     raster_path: str | Path,
     master_da: xr.DataArray,
     var_names_prefix: str = "band",
+    land_mask: Optional[np.ndarray] = None,
 ) -> Dict[str, xr.DataArray]:
-    """Reproject a single or multi-band GeoTIFF to match the master metric grid."""
+    """Reproject a GeoTIFF to match the master grid, masking nodata and non-land pixels."""
     path = Path(raster_path)
     if not path.exists():
-        # Synthetic placeholder
         res = {}
-        arr = np.zeros_like(master_da.values, dtype=np.float32)
+        arr = np.full_like(master_da.values, np.nan, dtype=np.float32)
         res[f"{var_names_prefix}_1"] = xr.DataArray(
             arr, coords=master_da.coords, dims=master_da.dims, name=f"{var_names_prefix}_1"
         )
@@ -231,30 +249,46 @@ def match_raster_to_grid(
     result = {}
     with rasterio.open(path) as src:
         dst_crs = str(master_da.rio.crs)
+        rx = float(master_da.rio.resolution()[0])
+        ry = float(master_da.rio.resolution()[1])
         dst_transform = rasterio.transform.from_bounds(
-            master_da.x.min().item() - master_da.rio.resolution()[0] / 2,
-            master_da.y.min().item() - master_da.rio.resolution()[1] / 2,
-            master_da.x.max().item() + master_da.rio.resolution()[0] / 2,
-            master_da.y.max().item() + master_da.rio.resolution()[1] / 2,
+            master_da.x.min().item() - rx / 2.0,
+            master_da.y.min().item() - ry / 2.0,
+            master_da.x.max().item() + rx / 2.0,
+            master_da.y.max().item() + ry / 2.0,
             master_da.shape[1],
             master_da.shape[0],
         )
 
         for b_idx in range(1, src.count + 1):
-            dst_arr = np.zeros(master_da.shape, dtype=np.float32)
+            src_b = src.read(b_idx).astype(np.float32)
+            src_m = src.read_masks(b_idx) > 0
+            if src.nodata is not None:
+                src_m &= ~np.isclose(src_b, src.nodata)
+                src_m &= (src_b != src.nodata)
+            # Mask potential infinite or standard nodata sentinels
+            src_m &= np.isfinite(src_b) & (src_b > -9990) & (src_b < 99999)
+            src_b[~src_m] = np.nan
+
+            dst_arr = np.full(master_da.shape, np.nan, dtype=np.float32)
             reproject(
-                source=rasterio.band(src, b_idx),
+                source=src_b,
                 destination=dst_arr,
                 src_transform=src.transform,
                 src_crs=src.crs,
                 dst_transform=dst_transform,
                 dst_crs=dst_crs,
                 resampling=Resampling.bilinear,
-                src_nodata=src.nodata,
+                src_nodata=np.nan,
                 dst_nodata=np.nan,
             )
-            # Mask nodata from master DEM
-            dst_arr[np.isnan(master_da.values)] = np.nan
+
+            # Apply DEM/land mask
+            if land_mask is not None:
+                dst_arr[~land_mask] = np.nan
+            else:
+                dst_arr[np.isnan(master_da.values)] = np.nan
+
             b_name = f"{var_names_prefix}_{b_idx}"
             da = xr.DataArray(
                 dst_arr,
@@ -269,11 +303,13 @@ def match_raster_to_grid(
 
 
 def ingest_all(cfg: Dict[str, Any]) -> xr.Dataset:
-    """Ingest, harmonize, and save all primary datasets onto the unified metric grid."""
+    """Ingest, harmonize, mask, and save all primary datasets onto the unified metric grid."""
     paths = cfg["paths"]
     crs_metric = cfg["crs"]["metric"]
     res = cfg["grid"]["resolution"]
     wgs84_bounds = tuple(cfg["grid"]["wgs84_bounds"])
+    min_elev = cfg.get("masking", {}).get("min_dem_valid_elevation", -50.0)
+    erosion_iter = cfg.get("masking", {}).get("land_mask_erosion_pixels", 2)
 
     os.makedirs(paths["interim"]["dir"], exist_ok=True)
     os.makedirs(paths["processed"]["dir"], exist_ok=True)
@@ -281,11 +317,12 @@ def ingest_all(cfg: Dict[str, Any]) -> xr.Dataset:
     os.makedirs(paths["reports"]["dir"], exist_ok=True)
 
     # 1. Master Grid from DEM
-    master_da = create_or_load_master_grid(
+    master_da, base_land_mask = create_or_load_master_grid(
         dem_path=paths["raw"]["dem"],
         target_crs=crs_metric,
         target_res=res,
         wgs84_bounds=wgs84_bounds,
+        min_elevation=min_elev,
     )
     dataset_dict = {"dem": master_da}
 
@@ -293,30 +330,45 @@ def ingest_all(cfg: Dict[str, Any]) -> xr.Dataset:
     gdf_bg_path = Path(paths["raw"]["gravity_bouguer"])
     if gdf_bg_path.exists():
         df_bg = parse_icgem_gdf(gdf_bg_path)
-        da_bg = interpolate_gdf_to_grid(df_bg, master_da, "gravity_bouguer", target_crs=crs_metric)
+        da_bg = interpolate_gdf_to_grid(df_bg, master_da, "gravity_bouguer", target_crs=crs_metric, land_mask=base_land_mask)
         dataset_dict["gravity_bouguer"] = da_bg
     else:
-        dataset_dict["gravity_bouguer"] = xr.zeros_like(master_da)
+        dataset_dict["gravity_bouguer"] = xr.full_like(master_da, np.nan)
 
     gdf_fa_path = Path(paths["raw"]["gravity_freeair"])
     if gdf_fa_path.exists():
         df_fa = parse_icgem_gdf(gdf_fa_path)
-        da_fa = interpolate_gdf_to_grid(df_fa, master_da, "gravity_freeair", target_crs=crs_metric)
+        da_fa = interpolate_gdf_to_grid(df_fa, master_da, "gravity_freeair", target_crs=crs_metric, land_mask=base_land_mask)
         dataset_dict["gravity_freeair"] = da_fa
     else:
-        dataset_dict["gravity_freeair"] = xr.zeros_like(master_da)
+        dataset_dict["gravity_freeair"] = xr.full_like(master_da, np.nan)
 
     # 3. Magnetics (EMAG2 V3)
-    mag_layers = match_raster_to_grid(paths["raw"]["magnetics"], master_da, var_names_prefix="magnetics")
+    mag_layers = match_raster_to_grid(paths["raw"]["magnetics"], master_da, var_names_prefix="magnetics", land_mask=base_land_mask)
     for k, v in mag_layers.items():
         dataset_dict[k] = v
 
     # 4. Alteration Multi-band
-    alt_layers = match_raster_to_grid(paths["raw"]["alteration"], master_da, var_names_prefix="alteration")
+    alt_layers = match_raster_to_grid(paths["raw"]["alteration"], master_da, var_names_prefix="alteration", land_mask=base_land_mask)
     for k, v in alt_layers.items():
         dataset_dict[k] = v
 
-    # 5. Inspect MPK (best effort)
+    # 5. Build eroded interior land mask to eliminate coastline / resampling edge halo artifacts
+    if erosion_iter > 0:
+        clean_mask = binary_erosion(base_land_mask, iterations=int(erosion_iter))
+    else:
+        clean_mask = base_land_mask
+
+    da_mask = xr.DataArray(
+        clean_mask.astype(np.uint8),
+        coords=master_da.coords,
+        dims=master_da.dims,
+        name="land_mask",
+    )
+    da_mask.rio.write_crs(master_da.rio.crs, inplace=True)
+    dataset_dict["land_mask"] = da_mask
+
+    # 6. Inspect MPK (best effort)
     mpk_info = inspect_mpk_reference(paths["raw"]["mpk_ref"])
     if mpk_info:
         print(f"MPK Reference inspected: {mpk_info}")
