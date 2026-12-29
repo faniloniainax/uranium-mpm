@@ -41,7 +41,7 @@ lightgbm_logs/
 *.log
 
 # Model artifacts (tracked separately with DVC)
-models/
+/models/
 *.pkl
 *.joblib
 *.model
