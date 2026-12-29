@@ -19,7 +19,7 @@ Le pipeline suit quatre grandes étapes :
 1. **Préparer les données** : reprojeter et rééchantillonner les couches dans un système de coordonnées métrique commun, à une résolution configurée par défaut à 1 km. Une zone terrestre est définie à partir du modèle numérique de terrain (MNT) afin d'écarter la mer et les bords incertains.
 2. **Construire les indicateurs** : calculer des mesures liées au relief et aux structures, à la gravité, au magnétisme et à l'altération de surface. Chaque indicateur disponible est ramené à une échelle comparable entre 0 et 1.
 3. **Calculer trois scores** : un score fondé sur des règles et des poids, un score d'anomalie statistique sans étiquettes de gisements, puis un score de consensus qui combine les deux.
-4. **Exporter et contrôler** : enregistrer les cartes géoréférencées, les statistiques et des figures de diagnostic. Une petite API permet ensuite d'afficher les cartes et de consulter un point par coordonnées.
+4. **Exporter et contrôler** : enregistrer les cartes géoréférencées, les statistiques et des figures de diagnostic. Une API et une carte web interactive permettent ensuite d'explorer les résultats et de consulter les scores en un point.
 
 ## Mathématiques, en termes simples
 
@@ -61,6 +61,7 @@ Par défaut, le mode `gated` utilise le score d'anomalie pour moduler le score f
 - **SciPy** pour l'interpolation et les filtres spatiaux ; **scikit-learn** pour l'ACP, la mise à l'échelle et Isolation Forest.
 - **Matplotlib** pour les cartes et les rapports, **PyYAML** pour la configuration.
 - **FastAPI et Uvicorn** pour le service HTTP de cartes et d'interrogation de coordonnées.
+- **Leaflet, HTML, CSS et JavaScript** pour la carte web interactive, adaptée à la souris et aux écrans tactiles.
 - **pytest** et **httpx** sont les dépendances de développement utilisées par les tests existants.
 
 ## Installation
@@ -120,7 +121,7 @@ Le pipeline prépare les données, construit les indicateurs, calcule les scores
 
 Les scores raster sont enregistrés en GeoTIFF dans le système géographique WGS84 (EPSG:4326). Les zones sans données sont vides (NoData), pas des scores nuls.
 
-## Démarrer et utiliser l'API
+## Carte interactive et documentation de l'API
 
 Après avoir exécuté le pipeline, démarrer le serveur :
 
@@ -128,12 +129,23 @@ Après avoir exécuté le pipeline, démarrer le serveur :
 python scripts/serve_api.py
 ```
 
-Par défaut, l'API écoute sur le port `8000`. Ouvrir `http://127.0.0.1:8000/docs` pour consulter et essayer les routes interactives. Routes principales :
+Par défaut, le serveur écoute sur le port `8000`. Ouvrir **`http://127.0.0.1:8000/`** pour afficher la carte interactive. Elle permet de :
+
+- déplacer la carte en la faisant glisser et zoomer avec les boutons ou la molette ; sur téléphone ou tablette, déplacer la carte et pincer l'écran pour zoomer ;
+- choisir le **Consensus**, le **Score fondé sur les connaissances** ou le **Score d'anomalie** ;
+- régler l'opacité de la couche affichée ;
+- cliquer sur un emplacement pour lire les trois scores et la couverture des données au pixel le plus proche.
+
+Le fond cartographique est fourni par OpenStreetMap. Le navigateur doit donc avoir accès à Internet pour afficher ce fond et charger Leaflet depuis son CDN. Les couches de prédiction, elles, sont servies par l'API locale.
+
+La documentation interactive des routes reste disponible à **`http://127.0.0.1:8000/docs`** (interface Swagger de FastAPI). Routes principales :
 
 - `GET /health` - vérifier que le service répond.
 - `GET /heatmap/consensus.png` - obtenir une image de la carte de consensus. Remplacer `consensus` par `knowledge`, `anomaly` ou `coverage` pour les autres couches. Le paramètre `min_score` masque les valeurs inférieures au seuil ; `colormap` choisit la palette.
 - `GET /heatmap/consensus/meta` - obtenir les limites géographiques et les métadonnées de la couche.
 - `GET /query?lat=-18.9&lon=47.5` - lire les scores près d'un point. Les coordonnées sont en latitude et longitude WGS84.
+
+La page HTML, sa feuille de style et son JavaScript sont dans `src/uranium_mpm/web/`. FastAPI les sert à la racine du site et sous `/static/`.
 
 Les noms des couches et les clés structurées de l'API (`knowledge`, `anomaly`, `consensus`, `coverage`) restent en anglais pour correspondre aux noms utilisés dans le code et les réponses JSON.
 
