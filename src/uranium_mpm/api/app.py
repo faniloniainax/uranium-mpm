@@ -1,10 +1,11 @@
 """FastAPI server for Uranium Mineral Prospectivity Maps & Heatmaps."""
 
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
+import rasterio
 
 from uranium_mpm.config import load_config
 from uranium_mpm.mapping.render import (
@@ -33,7 +34,14 @@ LAYER_MAP = {
     "knowledge": "knowledge_tif",
     "anomaly": "anomaly_tif",
     "consensus": "consensus_tif",
+    "coverage": "coverage_tif",
 }
+
+DISCLAIMER = (
+    "Preliminary greenfield heuristic screening based on open-source structural, "
+    "geophysical, and multispectral proxies. No radiometrics, direct geochemistry, "
+    "or ground truth deposit labels were used."
+)
 
 
 def _get_tif_path(layer: str) -> Path:
@@ -43,7 +51,7 @@ def _get_tif_path(layer: str) -> Path:
             detail=f"Unknown layer '{layer}'. Must be one of: {list(LAYER_MAP.keys())}",
         )
     key = LAYER_MAP[layer]
-    path = Path(cfg["paths"]["processed"][key])
+    path = Path(cfg["paths"]["processed"].get(key, f"data/processed/uranium_{layer}.tif"))
     if not path.exists():
         raise HTTPException(
             status_code=404,
@@ -78,6 +86,8 @@ def get_layer_metadata(layer: str) -> Dict[str, Any]:
         "bounds": bounds,
         "format": "RGBA PNG",
         "description": f"Madagascar Uranium Prospectivity [{layer}]",
+        "model_type": "label_free_proxy_screening",
+        "disclaimer": DISCLAIMER,
     }
 
 
@@ -89,13 +99,58 @@ def query_point(
     result: Dict[str, Any] = {
         "coordinates": {"lat": lat, "lon": lon},
         "scores": {},
+        "data_coverage": None,
+        "missing_layers": [],
+        "model_type": "label_free_proxy_screening",
+        "disclaimer": DISCLAIMER,
     }
-    for layer_name in LAYER_MAP:
+
+    # Sample core prospectivity scores
+    for layer_name in ["knowledge", "anomaly", "consensus"]:
         try:
             tif_p = _get_tif_path(layer_name)
             score = sample_value_at_coord(tif_p, lat, lon)
             result["scores"][layer_name] = round(score, 4) if score is not None else None
         except HTTPException:
             result["scores"][layer_name] = None
+
+    # Sample data coverage if available
+    try:
+        cov_p = _get_tif_path("coverage")
+        cov_val = sample_value_at_coord(cov_p, lat, lon)
+        if cov_val is not None:
+            result["data_coverage"] = round(float(cov_val), 4)
+    except HTTPException:
+        pass
+
+    # Inspect missing feature layers from feature stack if present
+    feat_stack_path = Path(cfg["paths"]["processed"]["feature_stack"])
+    if feat_stack_path.exists():
+        try:
+            import pyproj
+            import xarray as xr
+
+            ds_feat = xr.open_dataset(feat_stack_path)
+            target_crs = ds_feat.rio.crs or cfg["crs"]["metric"]
+            transformer = pyproj.Transformer.from_crs("EPSG:4326", target_crs, always_xy=True)
+            px, py = transformer.transform(lon, lat)
+
+            missing: List[str] = []
+            for v in ds_feat.data_vars:
+                if v == "valid_land_mask":
+                    continue
+                try:
+                    val = float(ds_feat[v].sel(x=px, y=py, method="nearest").values)
+                    if np.isnan(val):
+                        missing.append(v)
+                except Exception:
+                    pass
+            result["missing_layers"] = missing
+            if result["data_coverage"] is None:
+                total_vars = len([v for v in ds_feat.data_vars if v != "valid_land_mask"])
+                if total_vars > 0:
+                    result["data_coverage"] = round(1.0 - (len(missing) / total_vars), 4)
+        except Exception:
+            pass
 
     return result

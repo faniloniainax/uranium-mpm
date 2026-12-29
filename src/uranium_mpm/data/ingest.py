@@ -1,5 +1,6 @@
 """Data ingestion, masking, and harmonization onto a metric master grid."""
 
+import logging
 import os
 import zipfile
 from pathlib import Path
@@ -16,11 +17,16 @@ from scipy.interpolate import griddata
 from scipy.ndimage import binary_erosion
 import xarray as xr
 
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
 
 def parse_icgem_gdf(filepath: str | Path) -> pd.DataFrame:
     """Parse ICGEM .gdf gravity anomaly files.
 
-    Skips header lines up to 'end_of_head', parsing columns (typically lat, lon, anomaly).
+    Skips header lines up to 'end_of_head', identifying lat, lon, and anomaly columns
+    with robust heuristics and range checking.
     """
     path = Path(filepath)
     if not path.exists():
@@ -41,9 +47,16 @@ def parse_icgem_gdf(filepath: str | Path) -> pd.DataFrame:
                 past_head = True
                 continue
             if not past_head:
-                if stripped.lower().startswith("attributes") or stripped.lower().startswith("columns"):
+                lower_line = stripped.lower()
+                if (
+                    lower_line.startswith("attributes")
+                    or lower_line.startswith("columns")
+                    or lower_line.startswith("attribute_names")
+                ):
                     parts = stripped.split()
                     header_cols = parts[1:]
+                elif "lat" in lower_line and ("lon" in lower_line or "long" in lower_line):
+                    header_cols = stripped.split()
                 continue
 
             parts = stripped.split()
@@ -60,23 +73,63 @@ def parse_icgem_gdf(filepath: str | Path) -> pd.DataFrame:
         cols = [c.lower() for c in header_cols]
     else:
         cols = [f"col_{i}" for i in range(first_len)]
-        if first_len >= 3:
-            cols[0] = "latitude"
-            cols[1] = "longitude"
-            cols[2] = "gravity_anomaly"
 
     df = pd.DataFrame(arr, columns=cols)
-    lat_cand = [c for c in df.columns if "lat" in c]
-    lon_cand = [c for c in df.columns if "lon" in c or "long" in c]
-    val_cand = [c for c in df.columns if "anom" in c or "grav" in c or "cl" in c or "bg" in c]
 
-    if lat_cand and lon_cand:
-        df = df.rename(columns={lat_cand[0]: "latitude", lon_cand[0]: "longitude"})
+    # Robust lat/lon identification by checking data ranges
+    # Madagascar lat is in [-26, -11] and lon is in [43, 51]
+    col0_vals = df.iloc[:, 0].values
+    col1_vals = df.iloc[:, 1].values
+
+    is_col0_lat = np.all((col0_vals >= -90.0) & (col0_vals <= 90.0)) and np.mean(col0_vals) < 0
+    is_col1_lat = np.all((col1_vals >= -90.0) & (col1_vals <= 90.0)) and np.mean(col1_vals) < 0
+
+    is_col0_lon = np.all((col0_vals >= -180.0) & (col0_vals <= 360.0)) and np.mean(col0_vals) > 0
+    is_col1_lon = np.all((col1_vals >= -180.0) & (col1_vals <= 360.0)) and np.mean(col1_vals) > 0
+
+    if is_col0_lat and is_col1_lon:
+        df = df.rename(columns={df.columns[0]: "latitude", df.columns[1]: "longitude"})
+    elif is_col0_lon and is_col1_lat:
+        df = df.rename(columns={df.columns[0]: "longitude", df.columns[1]: "latitude"})
+    else:
+        # Fallback to column name scanning
+        lat_cand = [c for c in df.columns if "lat" in c]
+        lon_cand = [c for c in df.columns if "lon" in c or "long" in c]
+        if lat_cand and lon_cand:
+            df = df.rename(columns={lat_cand[0]: "latitude", lon_cand[0]: "longitude"})
+        elif len(df.columns) >= 2:
+            df = df.rename(columns={df.columns[0]: "latitude", df.columns[1]: "longitude"})
+
+    # Identify value column
+    val_cand = [
+        c for c in df.columns
+        if c not in ["latitude", "longitude"] and ("anom" in c or "grav" in c or "cl" in c or "bg" in c or "val" in c)
+    ]
     if val_cand:
         df = df.rename(columns={val_cand[0]: "value"})
-    elif len(df.columns) >= 3:
-        df = df.rename(columns={df.columns[2]: "value"})
+    else:
+        remaining = [c for c in df.columns if c not in ["latitude", "longitude"]]
+        if remaining:
+            df = df.rename(columns={remaining[0]: "value"})
+        elif len(df.columns) >= 3:
+            df = df.rename(columns={df.columns[2]: "value"})
 
+    # Convert longitudes from 0..360 to -180..180 if needed
+    if (df["longitude"] > 180.0).any():
+        df["longitude"] = np.where(df["longitude"] > 180.0, df["longitude"] - 360.0, df["longitude"])
+
+    logger.info(
+        "Parsed GDF %s: rows=%d | lat=[%.2f, %.2f] | lon=[%.2f, %.2f] | value min=%.2f, max=%.2f, std=%.2f",
+        path.name,
+        len(df),
+        float(df["latitude"].min()),
+        float(df["latitude"].max()),
+        float(df["longitude"].min()),
+        float(df["longitude"].max()),
+        float(df["value"].min()),
+        float(df["value"].max()),
+        float(df["value"].std()),
+    )
     return df
 
 
@@ -123,7 +176,6 @@ def create_or_load_master_grid(
         return da, land_mask
 
     with rasterio.open(path) as src:
-        bounds = wgs84_bounds or (43.0, -25.7, 50.5, -11.8)
         src_crs = src.crs if (src.crs is not None and bool(src.crs)) else CRS.from_epsg(4326)
 
         transform, width, height = calculate_default_transform(
@@ -208,6 +260,7 @@ def interpolate_gdf_to_grid(
     xx, yy = np.meshgrid(master_da.x.values, master_da.y.values)
     grid_points = np.column_stack([xx.ravel(), yy.ravel()])
 
+    # Griddata linear interpolation with nearest fallback for any peripheral grid boundaries
     interp_lin = griddata(points, values, grid_points, method="linear")
     if np.isnan(interp_lin).any():
         interp_near = griddata(points, values, grid_points, method="nearest")
@@ -221,6 +274,17 @@ def interpolate_gdf_to_grid(
         interp_grid[~land_mask] = np.nan
     else:
         interp_grid[np.isnan(master_da.values)] = np.nan
+
+    valid_vals = interp_grid[~np.isnan(interp_grid)]
+    logger.info(
+        "Interpolated %s onto grid: valid_pixels=%d | min=%.2f, max=%.2f, mean=%.2f, std=%.2f",
+        var_name,
+        len(valid_vals),
+        float(np.min(valid_vals)) if len(valid_vals) else np.nan,
+        float(np.max(valid_vals)) if len(valid_vals) else np.nan,
+        float(np.mean(valid_vals)) if len(valid_vals) else np.nan,
+        float(np.std(valid_vals)) if len(valid_vals) else np.nan,
+    )
 
     da = xr.DataArray(
         interp_grid,
@@ -366,7 +430,7 @@ def ingest_all(cfg: Dict[str, Any]) -> xr.Dataset:
     for k, v in alt_layers.items():
         dataset_dict[k] = v
 
-    # 5. Build eroded interior land mask to eliminate coastline / resampling edge halo artifacts
+    # 5. Build eroded interior master land mask to eliminate coastline / resampling edge halo artifacts
     if erosion_iter > 0:
         clean_mask = binary_erosion(base_land_mask, iterations=int(erosion_iter))
     else:
@@ -384,7 +448,7 @@ def ingest_all(cfg: Dict[str, Any]) -> xr.Dataset:
     # 6. Inspect MPK (best effort)
     mpk_info = inspect_mpk_reference(paths["raw"]["mpk_ref"])
     if mpk_info:
-        print(f"MPK Reference inspected: {mpk_info}")
+        logger.info("MPK Reference inspected: %s", mpk_info)
 
     ds = xr.Dataset(dataset_dict)
     interim_nc = paths["interim"]["harmonized_stack"]

@@ -8,7 +8,7 @@ grid:
 
 masking:
   land_mask_erosion_pixels: 2
-  require_intersection: true
+  require_intersection: false
   min_dem_valid_elevation: -50.0  # Discard ocean bathymetry / sea-level padding below threshold
 
 paths:
@@ -28,6 +28,7 @@ paths:
     knowledge_tif: "data/processed/uranium_mpm_score.tif"
     anomaly_tif: "data/processed/uranium_anomaly_score.tif"
     consensus_tif: "data/processed/uranium_consensus.tif"
+    coverage_tif: "data/processed/data_coverage.tif"
   models:
     dir: "models"
     anomaly_model: "models/anomaly_pipeline.joblib"

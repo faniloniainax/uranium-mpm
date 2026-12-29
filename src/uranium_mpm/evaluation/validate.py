@@ -71,13 +71,22 @@ def generate_diagnostics_plot(features_ds: xr.Dataset, output_path: str | Path) 
     if not vars_list:
         return
 
+    # Restrict analysis strictly to master land mask
+    if "valid_land_mask" in features_ds:
+        master_mask = (features_ds["valid_land_mask"].values > 0).ravel()
+    else:
+        master_mask = slice(None)
+
     data_dict = {}
     for v in vars_list:
-        data_dict[v] = features_ds[v].values.ravel()
+        vals = features_ds[v].values.ravel()
+        if isinstance(master_mask, np.ndarray):
+            vals = vals[master_mask]
+        data_dict[v] = vals
 
     df = pd.DataFrame(data_dict)
-    valid_mask = ~df.isna().all(axis=1)
-    df_valid = df[valid_mask]
+    # Filter rows with at least one observed feature
+    df_valid = df[~df.isna().all(axis=1)]
 
     if len(df_valid) == 0:
         return
@@ -102,7 +111,7 @@ def generate_diagnostics_plot(features_ds: xr.Dataset, output_path: str | Path) 
     norm_sample = (df_sample - df_sample.min()) / (df_sample.max() - df_sample.min() + 1e-6)
     axes[1].boxplot([norm_sample[c].values for c in norm_sample.columns], tick_labels=list(norm_sample.columns))
     axes[1].set_xticklabels(norm_sample.columns, rotation=90, fontsize=8)
-    axes[1].set_title("Feature Distributions (Valid Land)")
+    axes[1].set_title("Feature Distributions (Valid Master Land)")
     axes[1].grid(True, linestyle="--", alpha=0.5)
 
     # 3. Cumulative Area-Threshold Curve

@@ -1,11 +1,14 @@
 """Feature extraction, edge-aware gradient calculation, and fuzzy normalization."""
 
+import logging
 from pathlib import Path
 from typing import Any, Dict
 
 import numpy as np
 from scipy.ndimage import binary_erosion, gaussian_filter, laplace, sobel
 import xarray as xr
+
+logger = logging.getLogger(__name__)
 
 
 def compute_gradient_magnitude(
@@ -108,13 +111,16 @@ def compute_trap_proxy(
     return trap.astype(np.float32)
 
 
-def robust_percentile_scale(
+def smooth_percentile_scale(
     arr: np.ndarray,
-    p_min: float = 2.0,
-    p_max: float = 98.0,
+    p_min: float = 1.0,
+    p_max: float = 99.0,
     mask: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Scale raster to [0, 1] clipping outliers using percentiles strictly within valid mask."""
+    """Scale raster to [0, 1] using wide percentiles and a smooth logistic tail stretch.
+
+    Avoids hard delta spikes at exact 0.0 and 1.0 by soft-saturating extreme outliers.
+    """
     valid_mask = ~np.isnan(arr)
     if mask is not None:
         valid_mask &= mask
@@ -126,12 +132,23 @@ def robust_percentile_scale(
     low = float(np.nanpercentile(valid_vals, p_min))
     high = float(np.nanpercentile(valid_vals, p_max))
 
-    clipped = np.clip(arr, low, high)
     span = high - low
     if span <= 1e-8:
         scaled = np.full_like(arr, 0.5, dtype=np.float32)
-    else:
-        scaled = ((clipped - low) / span).astype(np.float32)
+        scaled[~valid_mask] = np.nan
+        return scaled
+
+    # Centered normalized z-score
+    mid = 0.5 * (high + low)
+    half_span = 0.5 * span
+    norm = (arr - mid) / max(half_span, 1e-8)
+
+    # Smooth logistic mapping: 1 / (1 + exp(-2.5 * norm)) maps [-1, 1] gracefully into ~[0.07, 0.93]
+    # Re-normalize smoothly so [p_min, p_max] spans nearly the whole range without hard cutoff spikes
+    logistic = 1.0 / (1.0 + np.exp(-2.2 * norm))
+    # Soft squeeze to [0.01, 0.99] to prevent delta accumulation at boundaries
+    scaled = (logistic - 0.05) / 0.90
+    scaled = np.clip(scaled, 0.005, 0.995).astype(np.float32)
 
     scaled[~valid_mask] = np.nan
     return scaled
@@ -143,51 +160,76 @@ def build_all_features(ds: xr.Dataset, cfg: Dict[str, Any]) -> xr.Dataset:
     features: Dict[str, xr.DataArray] = {}
     template = ds["dem"]
 
-    # Retrieve or derive interior land mask
+    # Master Land Mask directly from the DEM eroded mask
     if "land_mask" in ds:
-        land_mask = ds["land_mask"].values > 0
+        master_land_mask = ds["land_mask"].values > 0
     else:
-        land_mask = (~np.isnan(template.values)) & (template.values > cfg.get("masking", {}).get("min_dem_valid_elevation", -50.0))
+        master_land_mask = (~np.isnan(template.values)) & (
+            template.values > cfg.get("masking", {}).get("min_dem_valid_elevation", -50.0)
+        )
 
     # 1. DEM Features
     dem = template.values
-    slope = compute_gradient_magnitude(dem, cell_size=cell_size, mask=land_mask)
-    curvature = compute_dem_curvature(dem, mask=land_mask)
-    lineaments = compute_lineament_density(dem, cell_size=cell_size, sigma=2.5, mask=land_mask)
-    trap = compute_trap_proxy(dem, slope, sigma=5.0, mask=land_mask)
+    slope = compute_gradient_magnitude(dem, cell_size=cell_size, mask=master_land_mask)
+    curvature = compute_dem_curvature(dem, mask=master_land_mask)
+    lineaments = compute_lineament_density(dem, cell_size=cell_size, sigma=2.5, mask=master_land_mask)
+    trap = compute_trap_proxy(dem, slope, sigma=5.0, mask=master_land_mask)
 
     features["dem_slope"] = xr.DataArray(
-        robust_percentile_scale(slope, 3.0, 97.0, mask=land_mask),
-        coords=template.coords, dims=template.dims,
+        smooth_percentile_scale(slope, 1.0, 99.0, mask=master_land_mask),
+        coords=template.coords,
+        dims=template.dims,
     )
     features["dem_curvature"] = xr.DataArray(
-        robust_percentile_scale(curvature, 3.0, 97.0, mask=land_mask),
-        coords=template.coords, dims=template.dims,
+        smooth_percentile_scale(curvature, 1.0, 99.0, mask=master_land_mask),
+        coords=template.coords,
+        dims=template.dims,
     )
     features["dem_lineaments"] = xr.DataArray(
-        robust_percentile_scale(lineaments, 3.0, 97.0, mask=land_mask),
-        coords=template.coords, dims=template.dims,
+        smooth_percentile_scale(lineaments, 1.0, 99.0, mask=master_land_mask),
+        coords=template.coords,
+        dims=template.dims,
     )
     features["dem_trap"] = xr.DataArray(
-        robust_percentile_scale(trap, 3.0, 97.0, mask=land_mask),
-        coords=template.coords, dims=template.dims,
+        smooth_percentile_scale(trap, 1.0, 99.0, mask=master_land_mask),
+        coords=template.coords,
+        dims=template.dims,
     )
 
     # 2. Gravity Features
     bg = ds["gravity_bouguer"].values if "gravity_bouguer" in ds else np.zeros_like(dem)
     fa = ds["gravity_freeair"].values if "gravity_freeair" in ds else np.zeros_like(dem)
 
-    bg_hgm = compute_gradient_magnitude(bg, cell_size=cell_size, mask=land_mask)
+    bg_hgm = compute_gradient_magnitude(bg, cell_size=cell_size, mask=master_land_mask)
     features["grav_bouguer_hgm"] = xr.DataArray(
-        robust_percentile_scale(bg_hgm, 3.0, 97.0, mask=land_mask),
-        coords=template.coords, dims=template.dims,
+        smooth_percentile_scale(bg_hgm, 1.0, 99.0, mask=master_land_mask),
+        coords=template.coords,
+        dims=template.dims,
     )
 
     contrast = bg - fa
     features["grav_contrast"] = xr.DataArray(
-        robust_percentile_scale(contrast.astype(np.float32), 3.0, 97.0, mask=land_mask),
-        coords=template.coords, dims=template.dims,
+        smooth_percentile_scale(contrast.astype(np.float32), 1.0, 99.0, mask=master_land_mask),
+        coords=template.coords,
+        dims=template.dims,
     )
+
+    # Validate gravity features have non-zero variance
+    for grav_name in ["grav_bouguer_hgm", "grav_contrast"]:
+        v_arr = features[grav_name].values[master_land_mask]
+        non_nan_v = v_arr[~np.isnan(v_arr)]
+        std_v = float(np.std(non_nan_v)) if len(non_nan_v) > 0 else 0.0
+        logger.info(
+            "Feature %s on master land mask: count=%d, min=%.4f, max=%.4f, mean=%.4f, std=%.4f",
+            grav_name,
+            len(non_nan_v),
+            float(np.min(non_nan_v)) if len(non_nan_v) else np.nan,
+            float(np.max(non_nan_v)) if len(non_nan_v) else np.nan,
+            float(np.mean(non_nan_v)) if len(non_nan_v) else np.nan,
+            std_v,
+        )
+        if std_v <= 1e-6:
+            logger.error("WARNING: Feature %s has zero or near-zero variance on master land mask!", grav_name)
 
     # 3. Magnetics Features
     mag_key = "magnetics_1" if "magnetics_1" in ds else (
@@ -196,47 +238,45 @@ def build_all_features(ds: xr.Dataset, cfg: Dict[str, Any]) -> xr.Dataset:
     if mag_key:
         mag = ds[mag_key].values
         features["mag_anomaly"] = xr.DataArray(
-            robust_percentile_scale(mag.astype(np.float32), 3.0, 97.0, mask=land_mask),
-            coords=template.coords, dims=template.dims,
+            smooth_percentile_scale(mag.astype(np.float32), 1.0, 99.0, mask=master_land_mask),
+            coords=template.coords,
+            dims=template.dims,
         )
-        mag_hgm = compute_gradient_magnitude(mag, cell_size=cell_size, mask=land_mask)
+        mag_hgm = compute_gradient_magnitude(mag, cell_size=cell_size, mask=master_land_mask)
         features["mag_hgm"] = xr.DataArray(
-            robust_percentile_scale(mag_hgm, 3.0, 97.0, mask=land_mask),
-            coords=template.coords, dims=template.dims,
+            smooth_percentile_scale(mag_hgm, 1.0, 99.0, mask=master_land_mask),
+            coords=template.coords,
+            dims=template.dims,
         )
     else:
         features["mag_anomaly"] = xr.full_like(template, np.nan)
         features["mag_hgm"] = xr.full_like(template, np.nan)
 
     # 4. Alteration Features
-    p_min, p_max = cfg.get("alteration", {}).get("percentiles", [3.0, 97.0])
+    p_min, p_max = cfg.get("alteration", {}).get("percentiles", [1.0, 99.0])
     alt_keys = [k for k in ds.keys() if k.startswith("alteration_")]
     if len(alt_keys) >= 2:
         features["alt_clay"] = xr.DataArray(
-            robust_percentile_scale(ds[alt_keys[0]].values, p_min, p_max, mask=land_mask),
-            coords=template.coords, dims=template.dims,
+            smooth_percentile_scale(ds[alt_keys[0]].values, p_min, p_max, mask=master_land_mask),
+            coords=template.coords,
+            dims=template.dims,
         )
         features["alt_ferric"] = xr.DataArray(
-            robust_percentile_scale(ds[alt_keys[1]].values, p_min, p_max, mask=land_mask),
-            coords=template.coords, dims=template.dims,
+            smooth_percentile_scale(ds[alt_keys[1]].values, p_min, p_max, mask=master_land_mask),
+            coords=template.coords,
+            dims=template.dims,
         )
     elif len(alt_keys) == 1:
-        scaled = robust_percentile_scale(ds[alt_keys[0]].values, p_min, p_max, mask=land_mask)
+        scaled = smooth_percentile_scale(ds[alt_keys[0]].values, p_min, p_max, mask=master_land_mask)
         features["alt_clay"] = xr.DataArray(scaled, coords=template.coords, dims=template.dims)
         features["alt_ferric"] = xr.DataArray(scaled, coords=template.coords, dims=template.dims)
     else:
         features["alt_clay"] = xr.full_like(template, np.nan)
         features["alt_ferric"] = xr.full_like(template, np.nan)
 
-    # 5. Save unified valid land mask alongside features
-    # Intersection of DEM valid mask and geophysical layers
-    valid_intersection = land_mask.copy()
-    for feat_name in ["dem_slope", "grav_bouguer_hgm", "mag_hgm"]:
-        if feat_name in features:
-            valid_intersection &= ~np.isnan(features[feat_name].values)
-
+    # 5. Master Land Mask preserved as valid_land_mask without punching holes
     features["valid_land_mask"] = xr.DataArray(
-        valid_intersection.astype(np.uint8),
+        master_land_mask.astype(np.uint8),
         coords=template.coords,
         dims=template.dims,
     )
