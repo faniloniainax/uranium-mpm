@@ -1,6 +1,7 @@
 """FastAPI server for Uranium Mineral Prospectivity Maps & Heatmaps."""
 
 from pathlib import Path
+import os
 from typing import Any, Dict, List
 
 from fastapi import FastAPI, HTTPException, Query, Response
@@ -23,10 +24,16 @@ app = FastAPI(
     version="0.1.0",
 )
 
+cors_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ALLOWED_ORIGINS", "*").split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=cors_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -34,7 +41,7 @@ app.add_middleware(
 cfg: Dict[str, Any] = load_config()
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
-app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 
 LAYER_MAP = {
     "knowledge": "knowledge_tif",
@@ -137,7 +144,7 @@ def query_point(
 
     # Inspect missing feature layers from feature stack if present
     feat_stack_path = Path(cfg["paths"]["processed"]["feature_stack"])
-    if feat_stack_path.exists():
+    if result["data_coverage"] is None and feat_stack_path.exists():
         try:
             import pyproj
             import xarray as xr

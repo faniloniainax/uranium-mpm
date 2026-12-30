@@ -154,6 +154,10 @@ def smooth_percentile_scale(
     return scaled
 
 
+# Backward-compatible name kept for callers using the earlier helper API.
+robust_percentile_scale = smooth_percentile_scale
+
+
 def build_all_features(ds: xr.Dataset, cfg: Dict[str, Any]) -> xr.Dataset:
     """Build structural, geophysical, and spectral indicator features with clean land masking."""
     cell_size = float(cfg["grid"]["resolution"])
