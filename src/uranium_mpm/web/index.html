@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" data-static-site="false">
 
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#10251f">
-  <title>Carte du potentiel uranifère — Madagascar</title>
+  <title>Carte du potentiel uranifère - Madagascar</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
     integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
   <link rel="stylesheet" href="./static/map.css">
@@ -13,12 +13,12 @@
 
 <body>
   <header class="topbar">
-    <a class="brand" href="/" aria-label="Retour à la carte">
+    <a class="brand" href="./" aria-label="Retour à la carte">
       <span class="brand-mark" aria-hidden="true">U</span>
       <span><strong>Uranium MPM</strong><small>Madagascar · aperçu cartographique</small></span>
     </a>
-    <a class="docs-link" id="docs-link" href="/docs" target="_blank" rel="noreferrer">Documentation API <span
-        aria-hidden="true">↗</span></a>
+    <a class="docs-link" id="docs-link" href="./docs/" target="_blank" rel="noreferrer">Documentation <span
+        aria-hidden="true">+</span></a>
   </header>
 
   <main class="workspace">
@@ -58,14 +58,14 @@
           <div>
             <p class="eyebrow">Valeurs au point</p>
             <h2 id="point-title">Cliquez sur la carte</h2>
-          </div><span class="pin-icon" aria-hidden="true">⌖</span>
+          </div><span class="pin-icon" aria-hidden="true">+</span>
         </div>
         <p class="coordinates" id="point-coordinates">Aucun emplacement sélectionné</p>
         <div class="score-list" id="score-list">
-          <div class="score-row selected" data-score="consensus"><span>Consensus</span><strong>—</strong></div>
-          <div class="score-row" data-score="knowledge"><span>Connaissances</span><strong>—</strong></div>
-          <div class="score-row" data-score="anomaly"><span>Anomalie</span><strong>—</strong></div>
-          <div class="score-row muted" id="coverage-row"><span>Couverture des données</span><strong>—</strong></div>
+          <div class="score-row selected" data-score="consensus"><span>Consensus</span><strong>-</strong></div>
+          <div class="score-row" data-score="knowledge"><span>Connaissances</span><strong>-</strong></div>
+          <div class="score-row" data-score="anomaly"><span>Anomalie</span><strong>-</strong></div>
+          <div class="score-row muted" id="coverage-row"><span>Couverture des données</span><strong>-</strong></div>
         </div>
         <p class="status-message" id="status-message">Sélectionnez un point pour interroger les scores.</p>
       </section>
@@ -77,7 +77,7 @@
     <section class="map-shell" aria-label="Carte interactive de Madagascar">
       <div id="map" role="application" aria-label="Carte interactive, déplaçable et zoomable de Madagascar"></div>
       <div class="map-badge"><span class="live-dot"></span><span id="map-layer-name">Consensus</span></div>
-      <div class="map-hint">Glisser pour déplacer · molette ou pincement pour zoomer</div>
+      <div class="map-hint">Glisser pour déplacer, molette ou pincement pour zoomer</div>
     </section>
   </main>
 
