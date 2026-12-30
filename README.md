@@ -2,9 +2,11 @@
 
 ## Membres du groupe (M1 GB Groupe 1)
 
-- **2818** - RAHARIMALALA Jeanne Elalie Rosia
-- **2838** - RAKOTONAIVO Faniloniaina Andy
-- **2890** - RALAIVAO Ambinintsoa Francky
+| Matricule |          Nom et prénoms          |
+|-----------|----------------------------------|
+| **2818**  | RAHARIMALALA Jeanne Elalie Rosia |
+| **2838**  | RAKOTONAIVO Faniloniaina Andy    |
+| **2890**  | RALAIVAO Ambinintsoa Francky     |
 
 ## Projet
 
