@@ -54,7 +54,7 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.HF_S3_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: us-east-1
         run: dvc pull data/processed.dvc
-      - name: Préparer les étiquettes de l’image
+      - name: Préparer les étiquettes de l'image
         id: metadata
         uses: docker/metadata-action@v5
         with:
@@ -69,10 +69,53 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Construire et publier l’image
+      - name: Construire et publier l'image
         uses: docker/build-push-action@v6
         with:
           context: .
           push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
+
+  pages:
+    needs: checks
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v6
+      - name: Installer Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Installer uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+      - name: Installer les dépendances du générateur
+        run: uv sync --locked
+      - name: Vérifier le dépôt public Hugging Face
+        env:
+          HF_MODEL_REPO: ${{ vars.HF_MODEL_REPO }}
+        run: test -n "$HF_MODEL_REPO" || (echo "Set the HF_MODEL_REPO repository variable to a public Hugging Face model repository." && exit 1)
+      - name: Préparer GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Créer le site statique depuis le paquet Hugging Face
+        env:
+          HF_MODEL_REPO: ${{ vars.HF_MODEL_REPO }}
+          HF_MODEL_REVISION: ${{ vars.HF_MODEL_REVISION || 'main' }}
+        run: uv run python scripts/build_pages_site.py --output-dir "$RUNNER_TEMP/uranium-mpm-pages"
+      - name: Ajouter le site à publier
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/uranium-mpm-pages
+      - name: Publier GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
