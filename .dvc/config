@@ -1,0 +1,7 @@
+[core]
+    remote = hf
+['remote "hf"']
+    url = s3://uranium-mpm/uranium-mpm
+    endpointurl = https://faniloniainax.s3.hf.co
+    region = us-east-1
+    configpath = aws_config
