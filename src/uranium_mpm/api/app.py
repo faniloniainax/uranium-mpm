@@ -1,8 +1,15 @@
 """FastAPI server for Uranium Mineral Prospectivity Maps & Heatmaps."""
 
 from pathlib import Path
+import hashlib
+import json
 import os
+import tempfile
 from typing import Any, Dict, List
+from urllib.error import HTTPError
+from urllib.parse import quote, urljoin, urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+import zipfile
 
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -50,6 +57,91 @@ LAYER_MAP = {
     "coverage": "coverage_tif",
 }
 
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _download_hf_bundle(repo_id: str, revision: str, filename: str, token: str | None) -> Path:
+    safe_repo = quote(repo_id, safe="/")
+    safe_revision = quote(revision, safe="")
+    safe_filename = quote(filename, safe="/")
+    current_url = f"https://huggingface.co/{safe_repo}/resolve/{safe_revision}/{safe_filename}"
+    opener = build_opener(_NoRedirectHandler())
+
+    for _ in range(6):
+        headers = {}
+        if token and urlparse(current_url).hostname == "huggingface.co":
+            headers["Authorization"] = f"Bearer {token}"
+        request = Request(current_url, headers=headers)
+        try:
+            response = opener.open(request, timeout=60)
+        except HTTPError as exc:
+            if exc.code not in {301, 302, 303, 307, 308}:
+                raise RuntimeError(
+                    f"Impossible de télécharger le paquet Hugging Face ({exc.code}). "
+                    "Vérifiez le nom du dépôt, la révision et le jeton."
+                ) from exc
+            location = exc.headers.get("Location")
+            if not location:
+                raise RuntimeError("Redirection Hugging Face sans adresse de téléchargement.") from exc
+            current_url = urljoin(current_url, location)
+            continue
+
+        cache_dir = Path(tempfile.gettempdir()) / "uranium-mpm-hf-bundle"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        bundle_path = cache_dir / "uranium-mpm-bundle.zip"
+        downloaded = 0
+        with response, bundle_path.open("wb") as target:
+            while chunk := response.read(1024 * 1024):
+                downloaded += len(chunk)
+                if downloaded > 512 * 1024 * 1024:
+                    bundle_path.unlink(missing_ok=True)
+                    raise RuntimeError("Le paquet Hugging Face dépasse la limite de 512 Mo.")
+                target.write(chunk)
+        return bundle_path
+
+    raise RuntimeError("Trop de redirections pendant le téléchargement du paquet Hugging Face.")
+
+
+def _load_hf_prediction_layers() -> Dict[str, Path]:
+    repo_id = os.getenv("HF_MODEL_REPO", "").strip()
+    if not repo_id:
+        return {}
+
+    revision = os.getenv("HF_MODEL_REVISION", "main").strip() or "main"
+    filename = os.getenv("HF_MODEL_FILENAME", "uranium-mpm-bundle.zip").strip()
+    token = os.getenv("HF_MODEL_TOKEN")
+    bundle_path = _download_hf_bundle(repo_id, revision, filename, token)
+
+    output_dir = Path(tempfile.gettempdir()) / "uranium-mpm-hf-bundle" / "predictions"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    layer_members = {
+        "knowledge": "predictions/uranium_mpm_score.tif",
+        "anomaly": "predictions/uranium_anomaly_score.tif",
+        "consensus": "predictions/uranium_consensus.tif",
+        "coverage": "predictions/data_coverage.tif",
+    }
+    layer_paths: Dict[str, Path] = {}
+
+    with zipfile.ZipFile(bundle_path) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        checksums = manifest.get("sha256", {})
+        for layer, member in layer_members.items():
+            data = archive.read(member)
+            expected_hash = checksums.get(member)
+            if not expected_hash or hashlib.sha256(data).hexdigest() != expected_hash:
+                raise RuntimeError(f"Le contrôle d'intégrité a échoué pour la couche {layer}.")
+            output_path = output_dir / Path(member).name
+            output_path.write_bytes(data)
+            layer_paths[layer] = output_path
+
+    return layer_paths
+
+
+HF_PREDICTION_LAYERS = _load_hf_prediction_layers()
+
 DISCLAIMER = (
     "Repérage préliminaire de zones peu explorées, fondé sur des indicateurs structuraux, "
     "géophysiques et multispectraux issus de données ouvertes. Aucune donnée radiométrique, "
@@ -70,6 +162,8 @@ def _get_tif_path(layer: str) -> Path:
             detail=f"Couche inconnue « {layer} ». Valeurs possibles : {list(LAYER_MAP.keys())}",
         )
     key = LAYER_MAP[layer]
+    if layer in HF_PREDICTION_LAYERS:
+        return HF_PREDICTION_LAYERS[layer]
     path = Path(cfg["paths"]["processed"].get(key, f"data/processed/uranium_{layer}.tif"))
     if not path.exists():
         raise HTTPException(
