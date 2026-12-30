@@ -10,6 +10,8 @@ const descriptions = {
   anomaly: "Met en évidence les combinaisons d’indicateurs les plus inhabituelles.",
 };
 
+const apiUrl = (path) => path;
+
 const map = L.map("map", {
   zoomControl: true,
   minZoom: 4,
@@ -48,11 +50,11 @@ async function showPredictionLayer(layer) {
   });
 
   try {
-    const response = await fetch(`/heatmap/${layer}/meta`);
+    const response = await fetch(apiUrl(`/heatmap/${layer}/meta`));
     if (!response.ok) throw new Error("Carte indisponible. Lancez d’abord le pipeline.");
     const metadata = await response.json();
     if (predictionOverlay) map.removeLayer(predictionOverlay);
-    predictionOverlay = L.imageOverlay(`/heatmap/${layer}.png`, metadata.bounds, {
+    predictionOverlay = L.imageOverlay(apiUrl(`/heatmap/${layer}.png`), metadata.bounds, {
       opacity: Number(opacityRange.value) / 100,
       interactive: false,
       crossOrigin: true,
@@ -98,7 +100,7 @@ map.on("click", async (event) => {
   pointCoordinates.textContent = `${lat.toFixed(4)}°, ${lng.toFixed(4)}°`;
   setStatus("Lecture des scores à cet emplacement…");
   try {
-    const response = await fetch(`/query?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`);
+    const response = await fetch(apiUrl(`/query?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`));
     if (!response.ok) throw new Error("La requête de scores a échoué.");
     const data = await response.json();
     if (requestId === latestQuery) showQuery(data);
