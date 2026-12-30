@@ -51,6 +51,11 @@ def build_site(repo_id: str, revision: str, output_dir: Path, bundle_path: Path 
     index_path = output_dir / "index.html"
     index_html = index_path.read_text(encoding="utf-8")
     index_html = index_html.replace('data-static-site="false"', 'data-static-site="true"')
+    build_id = os.getenv("GITHUB_SHA", "dev")[:12]
+    index_html = index_html.replace(
+        '<script src="./static/map.js"></script>',
+        f'<script src="./static/map.js?v={build_id}"></script>',
+    )
     index_path.write_text(index_html, encoding="utf-8")
 
     data_dir = output_dir / "site-data"
