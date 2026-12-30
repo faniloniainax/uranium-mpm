@@ -61,7 +61,7 @@ async function loadStaticSamples() {
     if (buffer.byteLength !== layer.width * layer.height * 4) {
       throw new Error("La taille d'une couche de scores est incorrecte.");
     }
-    return [name, { values: new Float32Array(buffer), ...layer }];
+    return [name, { ...layer, values: new Float32Array(buffer) }];
   }));
   for (const [name, layer] of entries) staticSamples[name] = layer;
   return staticSamples;
